@@ -21,6 +21,7 @@ enum class NaraVoice(val voiceId: String, val displayName: String) {
 data class ApiKeysConfig(
     val groqApiKey: String = "",
     val assemblyAiApiKey: String = "",
+    val assemblySpeakerDiarization: Boolean = true,
     val naraGradioUrl: String = DEFAULT_NARA_GRADIO_URL,
     val naraHfToken: String = "",
     val naraNormalizeNumbers: Boolean = true,
@@ -113,10 +114,16 @@ enum class ProviderConnectionStatus(val label: String) {
 data class ApiProvidersDiagnosticsState(
     val groqStatus: ProviderConnectionStatus = ProviderConnectionStatus.NOT_TESTED,
     val groqMessage: String = "Not tested yet",
+    val groqAvailableModels: List<String> = emptyList(),
+    val groqPrimaryAvailable: Boolean = false,
+    val groqFallbackAvailable: Boolean = false,
     val isTestingGroq: Boolean = false,
     val assemblyStatus: ProviderConnectionStatus = ProviderConnectionStatus.NOT_TESTED,
     val assemblyMessage: String = "Not tested yet",
-    val isTestingAssembly: Boolean = false
+    val isTestingAssembly: Boolean = false,
+    val assemblyTranscriptTestStatus: ProviderConnectionStatus = ProviderConnectionStatus.NOT_TESTED,
+    val assemblyTranscriptTestMessage: String = "Transcription not tested yet",
+    val isTestingAssemblyTranscript: Boolean = false
 )
 
 enum class EditorBottomTab(val label: String) {
@@ -171,6 +178,8 @@ data class TimedSegment(
     val originalText: String,
     val burmeseText: String = "",
     val speaker: String = "Speaker A",
+    val speakerGender: String = "neutral",
+    val detectedLanguage: String = "",
     val assignedVoiceId: String = "shoon",
     val ttsAudioPath: String? = null,
     val ttsDurationMs: Long = 0L,

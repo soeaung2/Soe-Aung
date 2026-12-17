@@ -17,6 +17,9 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
+import kotlin.math.PI
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 data class NaraSynthesisResult(
     val audioFile: File,
@@ -25,17 +28,56 @@ data class NaraSynthesisResult(
     val fileSizeBytes: Long
 )
 
+data class GroqModelCheckResult(
+    val allModelIds: List<String>,
+    val primaryAvailable: Boolean,
+    val fallbackAvailable: Boolean,
+    val optionalPreviewAvailable: Boolean,
+    val orderedCandidates: List<String>
+)
+
+data class GroqConnectionResult(
+    val summaryMessage: String,
+    val modelCheck: GroqModelCheckResult
+)
+
+data class AssemblyTranscriptionTestResult(
+    val summaryMessage: String,
+    val detectedLanguage: String,
+    val transcriptId: String
+)
+
+class ApiHttpException(
+    val statusCode: Int,
+    val provider: String,
+    val responseBody: String,
+    message: String
+) : IOException(message) {
+    val isModelNotFound: Boolean
+        get() = statusCode == 404 ||
+            responseBody.contains("model_not_found", ignoreCase = true) ||
+            responseBody.contains("decommissioned", ignoreCase = true)
+}
+
 class AiServiceClients(
     // Intentionally NO HTTP header/body logger so HF Tokens and API Keys are never logged.
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val groqBaseUrl: String = AiApiConfig.GROQ_BASE_URL,
+    private val assemblyBaseUrl: String = AiApiConfig.ASSEMBLY_BASE_URL
 ) {
 
+    private val cleanGroqBaseUrl: String
+        get() = groqBaseUrl.trim().trimEnd('/')
+
+    private val cleanAssemblyBaseUrl: String
+        get() = assemblyBaseUrl.trim().trimEnd('/')
+
     /**
-     * PART 1 & 2: Fetches live Gradio API Schema from GET {baseUrl}/gradio_api/info.
+     * PART 1 & 2 (Nara Mini V1 TTS): Fetches live Gradio API Schema from GET {baseUrl}/gradio_api/info.
      * Supports both Public Spaces and Private Spaces (via Authorization: Bearer <HF_TOKEN>).
      * Never guesses endpoints or parameters; throws real Connection/Auth errors on failure.
      */
@@ -79,7 +121,6 @@ class AiServiceClients(
         val namedEndpoints = root.optJSONObject("named_endpoints")
             ?: throw IOException("Gradio Schema ထဲတွင် named_endpoints မတွေ့ရှိပါ။")
 
-        // Prefer exact "/generate" endpoint, or discover an endpoint accepting text & voice
         var selectedEndpointName: String? = null
         var selectedObj: JSONObject? = null
         if (namedEndpoints.has("/generate")) {
@@ -146,7 +187,7 @@ class AiServiceClients(
     }
 
     /**
-     * PART 3: Generates real Burmese speech via Nara Mini V1 Gradio Space,
+     * Generates real Burmese speech via Nara Mini V1 Gradio Space,
      * streams SSE until completion, downloads the temporary WAV file before expiration,
      * and verifies format + actual audio duration. Never returns mock/placeholder audio.
      */
@@ -209,7 +250,6 @@ class AiServiceClients(
             }
         }
 
-        // Stream SSE from GET /gradio_api/call{epPath}/{eventId}
         val sseUrl = "$normalizedBase/gradio_api/call$epPath/$eventId"
         val sseReqBuilder = Request.Builder().url(sseUrl).get()
         if (hfToken.isNotBlank()) {
@@ -257,7 +297,6 @@ class AiServiceClients(
         outputFile.parentFile?.mkdirs()
         downloadBinary(fileUrl, hfToken, outputFile)
 
-        // Verify downloaded audio file format and real duration (never fake success!)
         val meta = AudioPipeline.probeAudioFormatAndDuration(outputFile)
         if (meta.durationMs <= 0L || meta.fileSizeBytes <= 44L) {
             outputFile.delete()
@@ -291,25 +330,66 @@ class AiServiceClients(
     }
 
     /**
-     * Verifies Groq API key live via GET /openai/v1/models.
+     * PART 1 & 4: Checks Groq /models endpoint for Free Plan model availability:
+     * Primary: openai/gpt-oss-120b
+     * Fallback: openai/gpt-oss-20b
+     * Optional Preview (never primary): qwen/qwen3.8-27b
      */
-    suspend fun testGroqConnection(apiKey: String): String = withContext(Dispatchers.IO) {
+    suspend fun fetchGroqAvailableModels(apiKey: String): GroqModelCheckResult = withContext(Dispatchers.IO) {
         val trimmed = apiKey.trim()
         if (trimmed.isBlank()) {
             throw IOException("Groq API Key ဖြည့်သွင်းပေးပါ။")
         }
         val req = Request.Builder()
-            .url("https://api.groq.com/openai/v1/models")
+            .url("$cleanGroqBaseUrl${AiApiConfig.GROQ_MODELS_ENDPOINT}")
             .addHeader("Authorization", "Bearer $trimmed")
             .get()
             .build()
-        val json = executeJson(req, "Groq Connection")
-        val count = json.optJSONArray("data")?.length() ?: 0
-        "Connected ✓ ($count models available)"
+
+        val json = executeJsonWithRetry(req, provider = "Groq", label = "Groq Models")
+        val arr = json.optJSONArray("data") ?: JSONArray()
+        val ids = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val id = arr.optJSONObject(i)?.optString("id")?.trim().orEmpty()
+            if (id.isNotEmpty()) ids += id
+        }
+
+        val idSet = ids.toSet()
+        val primaryOk = AiApiConfig.GROQ_PRIMARY_MODEL in idSet
+        val fallbackOk = AiApiConfig.GROQ_FALLBACK_MODEL in idSet
+        val previewOk = AiApiConfig.GROQ_OPTIONAL_PREVIEW_MODEL in idSet
+
+        val candidates = buildList {
+            if (primaryOk) add(AiApiConfig.GROQ_PRIMARY_MODEL)
+            if (fallbackOk) add(AiApiConfig.GROQ_FALLBACK_MODEL)
+            // Keep priority defaults if server did not list standard models explicitly
+            if (isEmpty()) {
+                addAll(AiApiConfig.GROQ_CHAT_MODELS_PRIORITY)
+            }
+        }
+
+        GroqModelCheckResult(
+            allModelIds = ids,
+            primaryAvailable = primaryOk,
+            fallbackAvailable = fallbackOk,
+            optionalPreviewAvailable = previewOk,
+            orderedCandidates = candidates
+        )
     }
 
     /**
-     * Verifies AssemblyAI API key live via GET /v2/transcript?limit=1.
+     * PART 4: Real Groq connection test checking key auth + primary/fallback model readiness.
+     */
+    suspend fun testGroqConnection(apiKey: String): GroqConnectionResult = withContext(Dispatchers.IO) {
+        val check = fetchGroqAvailableModels(apiKey)
+        val primaryTag = if (check.primaryAvailable) "${AiApiConfig.GROQ_PRIMARY_MODEL} ✓" else "${AiApiConfig.GROQ_PRIMARY_MODEL} ✗"
+        val fallbackTag = if (check.fallbackAvailable) "${AiApiConfig.GROQ_FALLBACK_MODEL} ✓" else "${AiApiConfig.GROQ_FALLBACK_MODEL} ✗"
+        val summary = "Connected ✓ (${check.allModelIds.size} models • $primaryTag • $fallbackTag)"
+        GroqConnectionResult(summaryMessage = summary, modelCheck = check)
+    }
+
+    /**
+     * PART 4: Verifies AssemblyAI API key authentication via GET /v2/transcript?limit=1.
      */
     suspend fun testAssemblyConnection(apiKey: String): String = withContext(Dispatchers.IO) {
         val trimmed = apiKey.trim()
@@ -317,62 +397,137 @@ class AiServiceClients(
             throw IOException("AssemblyAI API Key ဖြည့်သွင်းပေးပါ။")
         }
         val req = Request.Builder()
-            .url("https://api.assemblyai.com/v2/transcript?limit=1")
+            .url("$cleanAssemblyBaseUrl${AiApiConfig.ASSEMBLY_TRANSCRIPT_ENDPOINT}?limit=1")
             .addHeader("authorization", trimmed)
             .get()
             .build()
-        executeJson(req, "AssemblyAI Connection")
-        "Connected ✓ (AssemblyAI ready)"
+        executeJsonWithRetry(req, provider = "AssemblyAI", label = "AssemblyAI Connection")
+        "Connected ✓ (Auth OK • ${AiApiConfig.ASSEMBLY_MODEL_UNIVERSAL_2} ready)"
     }
 
     /**
-     * Transcribes [audioFile] using AssemblyAI (/v2/upload -> /v2/transcript with utterances/words).
-     * Handles HTTP 429 rate-limiting cleanly with Retry-After / exponential backoff.
+     * PART 3 & 4: Real end-to-end AssemblyAI transcription test:
+     * generates a tiny 1-second 16kHz PCM WAV sample -> /v2/upload -> POST /v2/transcript (universal-2)
+     * -> polls until completed or explicit error. Never fakes success.
+     */
+    suspend fun testAssemblyTranscription(
+        cacheDir: File,
+        apiKey: String,
+        speakerDiarization: Boolean,
+        onStatus: (String) -> Unit = {}
+    ): AssemblyTranscriptionTestResult = withContext(Dispatchers.IO) {
+        val trimmed = apiKey.trim()
+        if (trimmed.isBlank()) {
+            throw IOException("AssemblyAI API Key ဖြည့်သွင်းပေးပါ။")
+        }
+        val testWav = File(cacheDir, "assemblyai_probe_sample.wav")
+        try {
+            val sampleRate = 16000
+            val samples = ShortArray(sampleRate) { i ->
+                // Clean 440Hz low-amplitude tone probe (~1s WAV for real upload/job verification)
+                (sin(2.0 * PI * 440.0 * i / sampleRate) * 2800.0).roundToInt().toShort()
+            }
+            AudioPipeline.writePcmToWav(samples, sampleRate, testWav)
+
+            val execution = executeAssemblyTranscriptionJob(
+                audioFile = testWav,
+                apiKey = trimmed,
+                speakerDiarization = speakerDiarization,
+                onStatus = onStatus
+            )
+            val langDisplay = execution.detectedLanguage.ifBlank { "auto" }
+            val previewText = execution.segments.firstOrNull()?.originalText
+                ?: execution.rawText.ifBlank { "completed cleanly (empty speech on tone)" }
+            AssemblyTranscriptionTestResult(
+                summaryMessage = "Transcript OK ✓ (${AiApiConfig.ASSEMBLY_MODEL_UNIVERSAL_2}, lang=$langDisplay, $previewText)",
+                detectedLanguage = langDisplay,
+                transcriptId = execution.transcriptId
+            )
+        } finally {
+            runCatching { testWav.delete() }
+        }
+    }
+
+    private data class AssemblyJobOutcome(
+        val transcriptId: String,
+        val detectedLanguage: String,
+        val rawText: String,
+        val segments: List<TimedSegment>
+    )
+
+    /**
+     * PART 3: Transcribes [audioFile] using official AssemblyAI v2 Prerecorded API:
+     * - Authorization: <raw key> (NO Bearer prefix)
+     * - speech_models: ["universal-2"]
+     * - language_detection: true
+     * - speaker_labels: <speakerDiarization>
      */
     suspend fun transcribeWithAssemblyAi(
         audioFile: File,
         apiKey: String,
+        speakerDiarization: Boolean = true,
         onStatus: (String) -> Unit = {}
     ): List<TimedSegment> = withContext(Dispatchers.IO) {
-        require(apiKey.isNotBlank()) { "AssemblyAI API Key ဖြည့်သွင်းပေးပါ။" }
+        val outcome = executeAssemblyTranscriptionJob(
+            audioFile = audioFile,
+            apiKey = apiKey,
+            speakerDiarization = speakerDiarization,
+            onStatus = onStatus
+        )
+        outcome.segments
+    }
+
+    private suspend fun executeAssemblyTranscriptionJob(
+        audioFile: File,
+        apiKey: String,
+        speakerDiarization: Boolean,
+        onStatus: (String) -> Unit
+    ): AssemblyJobOutcome {
+        val trimmed = apiKey.trim()
+        require(trimmed.isNotBlank()) { "AssemblyAI API Key ဖြည့်သွင်းပေးပါ။" }
 
         onStatus("AssemblyAI သို့ အသံဖိုင် တင်နေသည်...")
         val uploadReq = Request.Builder()
-            .url("https://api.assemblyai.com/v2/upload")
-            .addHeader("authorization", apiKey.trim())
+            .url("$cleanAssemblyBaseUrl${AiApiConfig.ASSEMBLY_UPLOAD_ENDPOINT}")
+            .addHeader("authorization", trimmed)
             .post(audioFile.asRequestBody("application/octet-stream".toMediaType()))
             .build()
 
-        val uploadJson = executeJsonWithRetry(uploadReq, "AssemblyAI Upload", onRetryWait = onStatus)
-        val uploadUrl = uploadJson.getString("upload_url")
+        val uploadJson = executeJsonWithRetry(uploadReq, provider = "AssemblyAI", label = "AssemblyAI Upload", onRetryWait = onStatus)
+        val uploadUrl = uploadJson.optString("upload_url").ifBlank {
+            throw IOException("AssemblyAI Upload error: response missing upload_url")
+        }
 
-        onStatus("AssemblyAI ဖြင့် စာသားနှင့် စက္ကန့် ခွဲခြမ်းစိတ်ဖြာနေသည်...")
+        onStatus("AssemblyAI Universal-2 ဖြင့် စာသားနှင့် စက္ကန့် ခွဲခြမ်းစိတ်ဖြာနေသည်...")
         val transcriptBody = JSONObject().apply {
             put("audio_url", uploadUrl)
-            put("speaker_labels", true)
+            put("speech_models", JSONArray().put(AiApiConfig.ASSEMBLY_MODEL_UNIVERSAL_2))
+            put("language_detection", true)
+            put("speaker_labels", speakerDiarization)
             put("punctuate", true)
             put("format_text", true)
         }
         val createReq = Request.Builder()
-            .url("https://api.assemblyai.com/v2/transcript")
-            .addHeader("authorization", apiKey.trim())
+            .url("$cleanAssemblyBaseUrl${AiApiConfig.ASSEMBLY_TRANSCRIPT_ENDPOINT}")
+            .addHeader("authorization", trimmed)
             .post(transcriptBody.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        val createJson = executeJsonWithRetry(createReq, "AssemblyAI Transcript Start", onRetryWait = onStatus)
-        val transcriptId = createJson.getString("id")
+        val createJson = executeJsonWithRetry(createReq, provider = "AssemblyAI", label = "AssemblyAI Transcript Start", onRetryWait = onStatus)
+        val transcriptId = createJson.optString("id").ifBlank {
+            throw IOException("AssemblyAI Transcript Start error: missing job id")
+        }
 
-        // Give AssemblyAI initial processing time before polling to minimize 429 rate limits
-        delay(2200)
+        delay(1800)
 
         var resultJson: JSONObject? = null
         repeat(120) { attempt ->
             val pollReq = Request.Builder()
-                .url("https://api.assemblyai.com/v2/transcript/$transcriptId")
-                .addHeader("authorization", apiKey.trim())
+                .url("$cleanAssemblyBaseUrl${AiApiConfig.ASSEMBLY_TRANSCRIPT_ENDPOINT}/$transcriptId")
+                .addHeader("authorization", trimmed)
                 .get()
                 .build()
-            val pollJson = executeJsonWithRetry(pollReq, "AssemblyAI Poll", onRetryWait = onStatus)
+            val pollJson = executeJsonWithRetry(pollReq, provider = "AssemblyAI", label = "AssemblyAI Poll", onRetryWait = onStatus)
             when (val status = pollJson.optString("status")) {
                 "completed" -> {
                     resultJson = pollJson
@@ -380,18 +535,25 @@ class AiServiceClients(
                 }
                 "error" -> throw IOException("AssemblyAI Error: ${pollJson.optString("error", "Unknown error")}")
                 else -> {
-                    if (attempt % 2 == 0) onStatus("AssemblyAI: $status...")
-                    val pollDelayMs = if (attempt < 8) 2500L else 3800L
+                    if (attempt % 2 == 0) onStatus("AssemblyAI ($transcriptId): $status...")
+                    val pollDelayMs = if (attempt < 8) 2400L else 3600L
                     delay(pollDelayMs)
                 }
             }
         }
 
-        val finalJson = resultJson ?: throw IOException("AssemblyAI transcription timed out.")
-        parseAssemblySegments(finalJson)
+        val finalJson = resultJson ?: throw IOException("AssemblyAI transcription timed out (job $transcriptId).")
+        val segments = parseAssemblySegments(finalJson)
+        return AssemblyJobOutcome(
+            transcriptId = transcriptId,
+            detectedLanguage = finalJson.optString("language_code", "").trim(),
+            rawText = finalJson.optString("text", "").trim(),
+            segments = segments
+        )
     }
 
     internal fun parseAssemblySegments(json: JSONObject): List<TimedSegment> {
+        val detectedLang = json.optString("language_code", "").trim()
         val utterances = json.optJSONArray("utterances")
         val segments = mutableListOf<TimedSegment>()
         if (utterances != null && utterances.length() > 0) {
@@ -406,7 +568,8 @@ class AiServiceClients(
                         startMs = u.optLong("start", 0L),
                         endMs = u.optLong("end", 1000L),
                         originalText = text,
-                        speaker = speakerLabel
+                        speaker = speakerLabel,
+                        detectedLanguage = detectedLang
                     )
                 }
             }
@@ -419,12 +582,17 @@ class AiServiceClients(
             var currentStart = -1L
             var currentEnd = 0L
             val sb = StringBuilder()
+            var currentSpeaker = "A"
             for (i in 0 until words.length()) {
                 val w = words.getJSONObject(i)
                 val wText = w.optString("text").trim()
                 val wStart = w.optLong("start", 0L)
                 val wEnd = w.optLong("end", wStart + 250L)
-                if (currentStart < 0L) currentStart = wStart
+                val wSpk = w.optString("speaker", "").trim()
+                if (currentStart < 0L) {
+                    currentStart = wStart
+                    if (wSpk.isNotEmpty()) currentSpeaker = wSpk
+                }
                 if (sb.isNotEmpty()) sb.append(' ')
                 sb.append(wText)
                 currentEnd = wEnd
@@ -434,12 +602,14 @@ class AiServiceClients(
                 if (endsSentence || tooLong || i == words.length() - 1) {
                     val line = sb.toString().trim()
                     if (line.isNotEmpty()) {
+                        val spkLabel = if (currentSpeaker.startsWith("Speaker", ignoreCase = true)) currentSpeaker else "Speaker $currentSpeaker"
                         segments += TimedSegment(
                             index = segments.size,
                             startMs = currentStart,
                             endMs = maxOf(currentEnd, currentStart + 400L),
                             originalText = line,
-                            speaker = "Speaker A"
+                            speaker = spkLabel,
+                            detectedLanguage = detectedLang
                         )
                     }
                     sb.clear()
@@ -451,40 +621,59 @@ class AiServiceClients(
         if (segments.isEmpty()) {
             val fullText = json.optString("text").trim()
             if (fullText.isNotEmpty()) {
-                segments += TimedSegment(0, 0L, 4000L, fullText, speaker = "Speaker A")
+                segments += TimedSegment(0, 0L, 4000L, fullText, speaker = "Speaker A", detectedLanguage = detectedLang)
             }
         }
         return segments
     }
 
     /**
-     * Transcribes [audioFile] using Groq Whisper (whisper-large-v3, verbose_json with segment timestamps).
+     * Transcribes [audioFile] using Groq Whisper with automatic 404 model fallback:
+     * Primary: whisper-large-v3 -> Fallback: whisper-large-v3-turbo.
      */
     suspend fun transcribeWithGroqWhisper(
         audioFile: File,
         apiKey: String
     ): List<TimedSegment> = withContext(Dispatchers.IO) {
-        require(apiKey.isNotBlank()) { "Groq API Key ဖြည့်သွင်းပေးပါ။" }
+        val trimmed = apiKey.trim()
+        require(trimmed.isNotBlank()) { "Groq API Key ဖြည့်သွင်းပေးပါ။" }
 
-        val multipart = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart("file", audioFile.name, audioFile.asRequestBody("audio/wav".toMediaType()))
-            .addFormDataPart("model", "whisper-large-v3")
-            .addFormDataPart("response_format", "verbose_json")
-            .addFormDataPart("timestamp_granularities[]", "segment")
-            .build()
+        val sttCandidates = listOf(
+            AiApiConfig.GROQ_STT_PRIMARY_MODEL,
+            AiApiConfig.GROQ_STT_FALLBACK_MODEL
+        )
+        var lastError: Throwable? = null
+        for ((idx, modelId) in sttCandidates.withIndex()) {
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", audioFile.name, audioFile.asRequestBody("audio/wav".toMediaType()))
+                .addFormDataPart("model", modelId)
+                .addFormDataPart("response_format", "verbose_json")
+                .addFormDataPart("timestamp_granularities[]", "segment")
+                .build()
 
-        val req = Request.Builder()
-            .url("https://api.groq.com/openai/v1/audio/transcriptions")
-            .addHeader("Authorization", "Bearer ${apiKey.trim()}")
-            .post(multipart)
-            .build()
+            val req = Request.Builder()
+                .url("$cleanGroqBaseUrl${AiApiConfig.GROQ_AUDIO_TRANSCRIPTIONS_ENDPOINT}")
+                .addHeader("Authorization", "Bearer $trimmed")
+                .post(multipart)
+                .build()
 
-        val json = executeJson(req, "Groq Whisper")
-        parseGroqWhisperSegments(json)
+            try {
+                val json = executeJsonWithRetry(req, provider = "Groq", label = "Groq Whisper ($modelId)")
+                return@withContext parseGroqWhisperSegments(json)
+            } catch (e: ApiHttpException) {
+                lastError = e
+                if (e.isModelNotFound && idx < sttCandidates.lastIndex) {
+                    continue
+                }
+                throw e
+            }
+        }
+        throw (lastError ?: IOException("Groq Whisper transcription failed."))
     }
 
     internal fun parseGroqWhisperSegments(json: JSONObject): List<TimedSegment> {
+        val detectedLang = json.optString("language", "").trim()
         val arr = json.optJSONArray("segments")
         val segments = mutableListOf<TimedSegment>()
         if (arr != null) {
@@ -499,7 +688,8 @@ class AiServiceClients(
                         startMs = startMs,
                         endMs = maxOf(endMs, startMs + 350L),
                         originalText = text,
-                        speaker = "Speaker A"
+                        speaker = "Speaker A",
+                        detectedLanguage = detectedLang
                     )
                 }
             }
@@ -507,7 +697,7 @@ class AiServiceClients(
         if (segments.isEmpty()) {
             val fullText = json.optString("text").trim()
             if (fullText.isNotEmpty()) {
-                segments += TimedSegment(0, 0L, 4000L, fullText, speaker = "Speaker A")
+                segments += TimedSegment(0, 0L, 4000L, fullText, speaker = "Speaker A", detectedLanguage = detectedLang)
             }
         }
         return splitLongSegments(segments)
@@ -539,6 +729,8 @@ class AiServiceClients(
                         endMs = maxOf(nextMs, cursorMs + 300L),
                         originalText = slice.joinToString(" "),
                         speaker = seg.speaker,
+                        speakerGender = seg.speakerGender,
+                        detectedLanguage = seg.detectedLanguage,
                         assignedVoiceId = seg.assignedVoiceId
                     )
                     cursorMs = nextMs
@@ -550,18 +742,30 @@ class AiServiceClients(
     }
 
     /**
-     * Translates timed spoken dialogue into natural everyday Burmese (နေ့စဉ်သုံး မြန်မာစကား)
-     * preserving meaning and pacing to match each segment's exact duration in seconds.
+     * PART 1 & 2: Translates timed spoken dialogue into natural everyday Burmese (နေ့စဉ်သုံး မြန်မာစကား)
+     * using centralized Free Plan Groq models (`openai/gpt-oss-120b` -> fallback `openai/gpt-oss-20b`),
+     * enforcing all 10 movie dialogue rules, character gender inference, and Safe JSON Repair.
      */
     suspend fun translateToNaturalBurmese(
         segments: List<TimedSegment>,
         groqApiKey: String
     ): List<TimedSegment> = withContext(Dispatchers.IO) {
-        require(groqApiKey.isNotBlank()) { "Groq API Key ဖြည့်သွင်းပေးပါ။" }
+        val trimmedKey = groqApiKey.trim()
+        require(trimmedKey.isNotBlank()) { "Groq API Key ဖြည့်သွင်းပေးပါ။" }
         if (segments.isEmpty()) return@withContext emptyList()
 
-        val batchSize = 25
-        val translatedMap = mutableMapOf<Int, String>()
+        // PART 1: Verify available models from /models before chat completions
+        val candidateModels = runCatching {
+            fetchGroqAvailableModels(trimmedKey).orderedCandidates
+        }.getOrElse { err ->
+            if (err is ApiHttpException && err.statusCode in listOf(401, 402, 403)) {
+                throw err
+            }
+            AiApiConfig.GROQ_CHAT_MODELS_PRIORITY
+        }
+
+        val batchSize = 20
+        val translatedMap = mutableMapOf<Int, Pair<String, String>>() // index -> (burmese, speakerGender)
 
         for (start in segments.indices step batchSize) {
             val batch = segments.subList(start, minOf(start + batchSize, segments.size))
@@ -571,6 +775,8 @@ class AiServiceClients(
                     JSONObject().apply {
                         put("index", seg.index)
                         put("speaker", seg.speaker)
+                        put("start_ms", seg.startMs)
+                        put("end_ms", seg.endMs)
                         put("seconds", String.format("%.2f", seg.durationMs / 1000.0))
                         put("text", seg.originalText)
                     }
@@ -578,21 +784,70 @@ class AiServiceClients(
             }
 
             val systemPrompt = """
-                You are an expert Burmese video dubbing translator.
-                Translate ONLY the spoken meaning of each dialogue line into natural, everyday conversational Burmese (နေ့စဉ်သုံး မြန်မာစကား).
-                Strict Rules:
-                1. Use warm, natural everyday spoken Burmese particles and phrasing (e.g., တယ်, နေတယ်, နော်, ပေါ့, လေ, ဗျာ/ရှင့်, ပါ, မယ်) — NEVER use stiff textbook/literary Burmese (avoid သည်။ ၏။ ၌။).
-                2. Keep each Burmese translation concise so a voice actor can speak it comfortably within the given "seconds" duration.
-                3. Do not add explanations, notes, or extra commentary — translate only the meaning.
-                4. Return ONLY valid JSON in this exact schema:
-                {"translations": [{"index": 0, "burmese": "..."}]}
+                You are an expert Burmese movie dubbing translator for NT Recap.
+                Follow ALL 10 strict rules:
+                1. Translate ONLY the spoken meaning of each dialogue line into natural, everyday conversational Burmese (နေ့စဉ်သုံး မြန်မာစကား).
+                2. NEVER use stiff textbook or literary Burmese endings (forbidden: သည်။ ၏။ ၌။ ၍). Use natural spoken particles (တယ်, နေတယ်, နော်, ပေါ့, လေ, ဗျာ/ရှင့်, ပါ, မယ်, လား).
+                3. Keep dialogue lines in the EXACT original order and preserve every input "index" 1-to-1.
+                4. Respect exact start_ms/end_ms scene timing; NEVER merge or split indices.
+                5. NEVER include speaker labels (e.g. "Speaker A:", "Speaker 1:", "Bob:") inside the "burmese" text field.
+                6. NEVER add AI narration, commentary, stage directions, or invented plot details.
+                7. Allow concise natural phrasing/compression so each Burmese line fits comfortably inside its "seconds" slot for dubbing.
+                8. Infer character "speaker_gender" ("female", "male", or "neutral") in the JSON metadata ONLY so the Burmese TTS voice matches the speaker.
+                9. Write clear Burmese Unicode suitable for direct Burmese TTS pronunciation.
+                10. Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
+                {"translations": [{"index": 0, "speaker_gender": "male", "burmese": "..."}]}
             """.trimIndent()
 
-            val userPrompt = "Translate these timed lines into natural everyday spoken Burmese:\n$inputArray"
+            val userPrompt = "Translate these timed movie dialogue lines into natural everyday spoken Burmese:\n$inputArray"
 
+            val respJson = executeGroqChatWithFallback(
+                apiKey = trimmedKey,
+                candidateModels = candidateModels,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt
+            )
+
+            val content = respJson
+                .optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                ?.trim()
+                .orEmpty()
+
+            val repairedItems = parseAndRepairTranslationJson(content)
+            for (item in repairedItems) {
+                val cleanText = stripSpeakerPrefix(item.burmese)
+                if (cleanText.isNotEmpty()) {
+                    translatedMap[item.index] = cleanText to item.speakerGender
+                }
+            }
+        }
+
+        segments.map { seg ->
+            val resolved = translatedMap[seg.index]
+            seg.copy(
+                burmeseText = resolved?.first ?: seg.originalText,
+                speakerGender = resolved?.second ?: seg.speakerGender
+            )
+        }
+    }
+
+    private suspend fun executeGroqChatWithFallback(
+        apiKey: String,
+        candidateModels: List<String>,
+        systemPrompt: String,
+        userPrompt: String
+    ): JSONObject {
+        val modelsToTry = candidateModels.ifEmpty { AiApiConfig.GROQ_CHAT_MODELS_PRIORITY }
+        var lastError: Throwable? = null
+
+        for ((idx, modelId) in modelsToTry.withIndex()) {
             val body = JSONObject().apply {
-                put("model", "llama-3.3-70b-versatile")
-                put("temperature", 0.25)
+                put("model", modelId)
+                put("temperature", 0.2)
+                put("max_completion_tokens", 4096)
                 put("response_format", JSONObject().put("type", "json_object"))
                 put(
                     "messages",
@@ -603,33 +858,133 @@ class AiServiceClients(
             }
 
             val req = Request.Builder()
-                .url("https://api.groq.com/openai/v1/chat/completions")
-                .addHeader("Authorization", "Bearer ${groqApiKey.trim()}")
+                .url("$cleanGroqBaseUrl${AiApiConfig.GROQ_CHAT_COMPLETIONS_ENDPOINT}")
+                .addHeader("Authorization", "Bearer $apiKey")
                 .post(body.toString().toRequestBody("application/json".toMediaType()))
                 .build()
 
-            val respJson = executeJson(req, "Groq Translation")
-            val content = respJson
-                .getJSONArray("choices")
-                .getJSONObject(0)
-                .getJSONObject("message")
-                .getString("content")
+            try {
+                return executeJsonWithRetry(req, provider = "Groq", label = "Groq Translation ($modelId)")
+            } catch (e: ApiHttpException) {
+                lastError = e
+                // Automatic fallback on HTTP 404 or model_not_found/decommissioned
+                if (e.isModelNotFound && idx < modelsToTry.lastIndex) {
+                    continue
+                }
+                throw e
+            }
+        }
 
-            val parsed = JSONObject(content)
-            val arr = parsed.optJSONArray("translations") ?: JSONArray()
-            for (i in 0 until arr.length()) {
-                val item = arr.getJSONObject(i)
-                val idx = item.optInt("index", -1)
-                val burmese = item.optString("burmese").trim()
-                if (idx >= 0 && burmese.isNotEmpty()) {
-                    translatedMap[idx] = burmese
+        throw (lastError ?: IOException("Groq Translation failed for all configured models ($modelsToTry)."))
+    }
+
+    internal data class ParsedTranslationItem(
+        val index: Int,
+        val burmese: String,
+        val speakerGender: String
+    )
+
+    /**
+     * PART 2: Safe JSON Repair for Groq JSON output:
+     * - Strips markdown code fences (```json ... ```)
+     * - Extracts outermost JSON object or array
+     * - Repairs trailing commas or clipped array tail if partially truncated
+     * - Fails explicitly with IOException if JSON cannot be salvaged cleanly
+     */
+    internal fun parseAndRepairTranslationJson(rawContent: String): List<ParsedTranslationItem> {
+        var cleaned = rawContent.trim()
+        if (cleaned.isEmpty()) {
+            throw IOException("Groq မှ ဘာသာပြန် JSON စာသား ဗလာဖြစ်နေပါသည်။")
+        }
+
+        // Strip markdown fences like ```json ... ```
+        cleaned = cleaned
+            .replace(Regex("^```(?:json)?\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s*```$"), "")
+            .trim()
+
+        // Remove trailing commas before } or ]
+        cleaned = cleaned.replace(Regex(",\\s*([}\\]])"), "$1")
+
+        // Try direct JSONObject parse, or extract {...} slice
+        val objCandidate = extractBracketSlice(cleaned, '{', '}')
+        if (objCandidate != null) {
+            runCatching { JSONObject(objCandidate) }.getOrNull()?.let { obj ->
+                val arr = obj.optJSONArray("translations")
+                    ?: obj.optJSONArray("items")
+                    ?: obj.optJSONArray("data")
+                if (arr != null && arr.length() > 0) {
+                    return extractItemsFromArray(arr)
                 }
             }
         }
 
-        segments.map { seg ->
-            seg.copy(burmeseText = translatedMap[seg.index] ?: seg.originalText)
+        // Try top-level array parse or extract [...] slice
+        val arrCandidate = extractBracketSlice(cleaned, '[', ']')
+        if (arrCandidate != null) {
+            runCatching { JSONArray(arrCandidate) }.getOrNull()?.let { arr ->
+                val items = extractItemsFromArray(arr)
+                if (items.isNotEmpty()) return items
+            }
         }
+
+        // Attempt tail salvage for truncated JSON array containing complete item objects
+        val salvaged = salvageItemObjects(cleaned)
+        if (salvaged.isNotEmpty()) {
+            return salvaged
+        }
+
+        throw IOException("Groq ဘာသာပြန် JSON Format ကို ပြုပြင်ဖတ်ရှု၍မရပါ။")
+    }
+
+    private fun extractBracketSlice(text: String, openChar: Char, closeChar: Char): String? {
+        val start = text.indexOf(openChar)
+        val end = text.lastIndexOf(closeChar)
+        return if (start >= 0 && end > start) text.substring(start, end + 1) else null
+    }
+
+    private fun extractItemsFromArray(arr: JSONArray): List<ParsedTranslationItem> {
+        val out = mutableListOf<ParsedTranslationItem>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val idx = item.optInt("index", -1)
+            val burmese = item.optString("burmese").trim()
+            val gender = normalizeGender(item.optString("speaker_gender", "neutral"))
+            if (idx >= 0 && burmese.isNotEmpty()) {
+                out += ParsedTranslationItem(index = idx, burmese = burmese, speakerGender = gender)
+            }
+        }
+        return out
+    }
+
+    private fun salvageItemObjects(cleaned: String): List<ParsedTranslationItem> {
+        val out = mutableListOf<ParsedTranslationItem>()
+        val regex = Regex("\\{[^{}]*\"index\"\\s*:\\s*(\\d+)[^{}]*\\}")
+        for (match in regex.findAll(cleaned)) {
+            val obj = runCatching { JSONObject(match.value) }.getOrNull() ?: continue
+            val idx = obj.optInt("index", -1)
+            val burmese = obj.optString("burmese").trim()
+            val gender = normalizeGender(obj.optString("speaker_gender", "neutral"))
+            if (idx >= 0 && burmese.isNotEmpty()) {
+                out += ParsedTranslationItem(index = idx, burmese = burmese, speakerGender = gender)
+            }
+        }
+        return out
+    }
+
+    private fun normalizeGender(raw: String): String {
+        return when (raw.trim().lowercase()) {
+            "female", "f", "woman", "girl" -> "female"
+            "male", "m", "man", "boy" -> "male"
+            else -> "neutral"
+        }
+    }
+
+    internal fun stripSpeakerPrefix(text: String): String {
+        return text
+            .trim()
+            .replace(Regex("^\\[?(?:Speaker\\s*[A-Za-z0-9]+|Narrator|Male|Female)\\]?\\s*:\\s*", RegexOption.IGNORE_CASE), "")
+            .trim()
     }
 
     private fun downloadBinary(url: String, hfToken: String, outputFile: File) {
@@ -651,47 +1006,74 @@ class AiServiceClients(
 
     private suspend fun executeJsonWithRetry(
         request: Request,
+        provider: String,
         label: String,
-        maxRetries: Int = 5,
+        maxRetries: Int = 3,
         onRetryWait: (String) -> Unit = {}
     ): JSONObject {
         var attempt = 0
         while (true) {
             var retryDelayMs: Long? = null
-            var errorMsg: String? = null
+            var retryLabel: String? = null
+
             client.newCall(request).execute().use { resp ->
                 val raw = resp.body?.string() ?: ""
                 if (resp.isSuccessful) {
-                    return JSONObject(raw)
-                }
-                if ((resp.code == 429 || resp.code == 503 || resp.code == 502) && attempt < maxRetries) {
-                    val retryAfterSec = resp.header("Retry-After")?.toLongOrNull()
-                    retryDelayMs = if (retryAfterSec != null && retryAfterSec > 0) {
-                        (retryAfterSec * 1000L).coerceIn(2000L, 25_000L)
-                    } else {
-                        ((attempt + 1) * 4000L).coerceAtMost(20_000L)
+                    return runCatching { JSONObject(raw) }.getOrElse {
+                        throw IOException("$label returned invalid JSON.")
                     }
-                    errorMsg = "$label (${resp.code})"
+                }
+
+                val isRetryable = resp.code == 429 || resp.code in 500..599
+                if (isRetryable && attempt < maxRetries) {
+                    val retryAfterSec = resp.header("Retry-After")?.trim()?.toLongOrNull()
+                    retryDelayMs = if (retryAfterSec != null && retryAfterSec > 0) {
+                        (retryAfterSec * 1000L).coerceIn(1000L, 25_000L)
+                    } else {
+                        ((attempt + 1) * 3000L).coerceAtMost(15_000L)
+                    }
+                    retryLabel = "$label (HTTP ${resp.code})"
                 } else {
-                    throw IOException("$label error (${resp.code}): $raw")
+                    throw buildClassifiedHttpException(
+                        provider = provider,
+                        label = label,
+                        statusCode = resp.code,
+                        rawBody = raw
+                    )
                 }
             }
+
             if (retryDelayMs != null) {
                 attempt++
                 val sec = (retryDelayMs / 1000L).coerceAtLeast(1L)
-                onRetryWait("${errorMsg ?: label} — ${sec}s စောင့်ပြီး ပြန်စမ်းနေသည် ($attempt/$maxRetries)...")
+                onRetryWait("${retryLabel ?: label} — ${sec}s စောင့်ပြီး ပြန်စမ်းနေသည် ($attempt/$maxRetries)...")
                 delay(retryDelayMs)
             }
         }
     }
 
-    private fun executeJson(request: Request, label: String): JSONObject {
-        client.newCall(request).execute().use { resp ->
-            val raw = resp.body?.string() ?: ""
-            if (!resp.isSuccessful) {
-                throw IOException("$label error (${resp.code}): $raw")
-            }
-            return JSONObject(raw)
+    internal fun buildClassifiedHttpException(
+        provider: String,
+        label: String,
+        statusCode: Int,
+        rawBody: String
+    ): ApiHttpException {
+        val snippet = rawBody.take(220).replace(Regex("\\s+"), " ").trim()
+        val reason = when (statusCode) {
+            401 -> "$provider API Key မှားယွင်းနေပါသည် (HTTP 401 Unauthorized)"
+            402 -> "$provider Free Credit / Quota ကုန်ဆုံးနေပါသည် (HTTP 402 — Paid Upgrade မလုပ်ပါ)"
+            403 -> "$provider ဝင်ရောက်ခွင့် ပိတ်ပင်ခံရပါသည် (HTTP 403 Forbidden)"
+            404 -> "$label Model သို့မဟုတ် Endpoint မတွေ့ရှိပါ (HTTP 404 Not Found)"
+            429 -> "$provider Rate Limit ကျော်လွန်နေပါသည် (HTTP 429 Too Many Requests)"
+            in 500..599 -> "$provider Server ယာယီမအားလပ်ပါ (HTTP $statusCode)"
+            else -> "$label Error (HTTP $statusCode)"
         }
+        val fullMsg = if (snippet.isNotEmpty()) "$reason: $snippet" else reason
+        return ApiHttpException(
+            statusCode = statusCode,
+            provider = provider,
+            responseBody = rawBody,
+            message = fullMsg
+        )
     }
 }

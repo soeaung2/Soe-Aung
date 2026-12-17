@@ -157,18 +157,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     apiProvidersDiagnostics = it.apiProvidersDiagnostics.copy(
                         isTestingGroq = true,
                         groqStatus = ProviderConnectionStatus.TESTING,
-                        groqMessage = "Connecting to Groq API..."
+                        groqMessage = "Checking Groq /models (gpt-oss-120b & gpt-oss-20b)..."
                     )
                 )
             }
             try {
-                val msg = aiClients.testGroqConnection(groqKey)
+                val res = aiClients.testGroqConnection(groqKey)
                 _uiState.update {
                     it.copy(
                         apiProvidersDiagnostics = it.apiProvidersDiagnostics.copy(
                             isTestingGroq = false,
                             groqStatus = ProviderConnectionStatus.CONNECTED,
-                            groqMessage = msg
+                            groqMessage = res.summaryMessage,
+                            groqAvailableModels = res.modelCheck.allModelIds,
+                            groqPrimaryAvailable = res.modelCheck.primaryAvailable,
+                            groqFallbackAvailable = res.modelCheck.fallbackAvailable
                         )
                     )
                 }
@@ -178,7 +181,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         apiProvidersDiagnostics = it.apiProvidersDiagnostics.copy(
                             isTestingGroq = false,
                             groqStatus = ProviderConnectionStatus.ERROR,
-                            groqMessage = t.message ?: "Groq API ချိတ်ဆက်မှု မအောင်မြင်ပါ။"
+                            groqMessage = t.message ?: "Groq API ချိတ်ဆက်မှု မအောင်မြင်ပါ။",
+                            groqAvailableModels = emptyList(),
+                            groqPrimaryAvailable = false,
+                            groqFallbackAvailable = false
                         )
                     )
                 }
@@ -215,6 +221,54 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             isTestingAssembly = false,
                             assemblyStatus = ProviderConnectionStatus.ERROR,
                             assemblyMessage = t.message ?: "AssemblyAI ချိတ်ဆက်မှု မအောင်မြင်ပါ။"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun testAssemblyTranscription(assemblyKey: String, speakerDiarization: Boolean) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    apiProvidersDiagnostics = it.apiProvidersDiagnostics.copy(
+                        isTestingAssemblyTranscript = true,
+                        assemblyTranscriptTestStatus = ProviderConnectionStatus.TESTING,
+                        assemblyTranscriptTestMessage = "Uploading probe & testing universal-2..."
+                    )
+                )
+            }
+            try {
+                val res = aiClients.testAssemblyTranscription(
+                    cacheDir = getApplication<Application>().cacheDir,
+                    apiKey = assemblyKey,
+                    speakerDiarization = speakerDiarization
+                ) { statusMsg ->
+                    _uiState.update {
+                        it.copy(
+                            apiProvidersDiagnostics = it.apiProvidersDiagnostics.copy(
+                                assemblyTranscriptTestMessage = statusMsg
+                            )
+                        )
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        apiProvidersDiagnostics = it.apiProvidersDiagnostics.copy(
+                            isTestingAssemblyTranscript = false,
+                            assemblyTranscriptTestStatus = ProviderConnectionStatus.CONNECTED,
+                            assemblyTranscriptTestMessage = res.summaryMessage
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        apiProvidersDiagnostics = it.apiProvidersDiagnostics.copy(
+                            isTestingAssemblyTranscript = false,
+                            assemblyTranscriptTestStatus = ProviderConnectionStatus.ERROR,
+                            assemblyTranscriptTestMessage = t.message ?: "AssemblyAI Transcription Test မအောင်မြင်ပါ။"
                         )
                     )
                 }
@@ -660,7 +714,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val rawSegments = when (keys.sttProvider) {
                     SttProvider.ASSEMBLY_AI -> {
                         try {
-                            aiClients.transcribeWithAssemblyAi(extractedWav, keys.assemblyAiApiKey) { msg ->
+                            aiClients.transcribeWithAssemblyAi(
+                                audioFile = extractedWav,
+                                apiKey = keys.assemblyAiApiKey,
+                                speakerDiarization = keys.assemblySpeakerDiarization
+                            ) { msg ->
                                 updateStep(ProcessStepType.TRANSCRIBE, StepStatus.IN_PROGRESS, msg)
                             }
                         } catch (t: Throwable) {
@@ -696,11 +754,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val supportedVoices = schema.supportedVoices
                 val defaultVoice = keys.naraVoice.voiceId.takeIf { it in supportedVoices } ?: supportedVoices.first()
 
-                val speakers = translatedSegments.map { it.speaker }.distinct()
-                val charVoiceMap = speakers.mapIndexed { idx, spk ->
-                    val assigned = if (idx == 0) defaultVoice else supportedVoices[idx % supportedVoices.size]
-                    spk to assigned
-                }.toMap()
+                val charVoiceMap = assignCharacterVoicesByGender(
+                    segments = translatedSegments,
+                    supportedVoices = supportedVoices,
+                    defaultVoice = defaultVoice
+                )
+                val speakers = charVoiceMap.keys.toList()
 
                 val preparedSegments = translatedSegments.map { seg ->
                     seg.copy(assignedVoiceId = charVoiceMap[seg.speaker] ?: defaultVoice)
@@ -989,5 +1048,64 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun formatMb(bytes: Long): String {
         return String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+
+    companion object {
+        /**
+         * Maps each original character speaker to a matching Nara Mini V1 voice based on inferred
+         * character gender ("female" -> shoon/thazin, "male" -> ko-banyar/htet-myat) while keeping
+         * multi-character voices distinct.
+         */
+        fun assignCharacterVoicesByGender(
+            segments: List<TimedSegment>,
+            supportedVoices: List<String>,
+            defaultVoice: String
+        ): Map<String, String> {
+            if (supportedVoices.isEmpty()) return emptyMap()
+            val femalePool = listOf("shoon", "thazin").filter { it in supportedVoices }
+            val malePool = listOf("ko-banyar", "htet-myat").filter { it in supportedVoices }
+
+            val bySpeaker = segments.groupBy { it.speaker }
+            val out = LinkedHashMap<String, String>()
+            var femaleCursor = 0
+            var maleCursor = 0
+            var neutralCursor = 0
+
+            for ((speaker, segs) in bySpeaker) {
+                val maleVotes = segs.count { it.speakerGender.equals("male", ignoreCase = true) }
+                val femaleVotes = segs.count { it.speakerGender.equals("female", ignoreCase = true) }
+                val voice = when {
+                    femaleVotes > maleVotes && femalePool.isNotEmpty() -> {
+                        val candidate = if (femaleCursor == 0 && defaultVoice in femalePool) {
+                            defaultVoice
+                        } else {
+                            femalePool[femaleCursor % femalePool.size]
+                        }
+                        femaleCursor++
+                        candidate
+                    }
+                    maleVotes > femaleVotes && malePool.isNotEmpty() -> {
+                        val candidate = if (maleCursor == 0 && defaultVoice in malePool) {
+                            defaultVoice
+                        } else {
+                            malePool[maleCursor % malePool.size]
+                        }
+                        maleCursor++
+                        candidate
+                    }
+                    else -> {
+                        val candidate = if (neutralCursor == 0) {
+                            defaultVoice.takeIf { it in supportedVoices } ?: supportedVoices.first()
+                        } else {
+                            supportedVoices[neutralCursor % supportedVoices.size]
+                        }
+                        neutralCursor++
+                        candidate
+                    }
+                }
+                out[speaker] = voice
+            }
+            return out
+        }
     }
 }

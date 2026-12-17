@@ -19,6 +19,7 @@ class ApiKeyRepository(private val context: Context) {
     private object Keys {
         val GROQ_API_KEY = stringPreferencesKey("groq_api_key")
         val ASSEMBLY_API_KEY = stringPreferencesKey("assembly_api_key")
+        val ASSEMBLY_SPEAKER_DIARIZATION = booleanPreferencesKey("assembly_speaker_diarization")
         val NARA_GRADIO_URL = stringPreferencesKey("nara_gradio_url")
         val NARA_HF_TOKEN = stringPreferencesKey("nara_hf_token")
         val NARA_NORMALIZE_NUMBERS = booleanPreferencesKey("nara_normalize_numbers")
@@ -45,6 +46,7 @@ class ApiKeyRepository(private val context: Context) {
         ApiKeysConfig(
             groqApiKey = prefs[Keys.GROQ_API_KEY] ?: "",
             assemblyAiApiKey = prefs[Keys.ASSEMBLY_API_KEY] ?: "",
+            assemblySpeakerDiarization = prefs[Keys.ASSEMBLY_SPEAKER_DIARIZATION] ?: true,
             naraGradioUrl = (prefs[Keys.NARA_GRADIO_URL] ?: ApiKeysConfig.DEFAULT_NARA_GRADIO_URL)
                 .ifBlank { ApiKeysConfig.DEFAULT_NARA_GRADIO_URL },
             naraHfToken = prefs[Keys.NARA_HF_TOKEN] ?: "",
@@ -62,6 +64,7 @@ class ApiKeyRepository(private val context: Context) {
         context.studioDataStore.edit { prefs ->
             prefs[Keys.GROQ_API_KEY] = config.groqApiKey.trim()
             prefs[Keys.ASSEMBLY_API_KEY] = config.assemblyAiApiKey.trim()
+            prefs[Keys.ASSEMBLY_SPEAKER_DIARIZATION] = config.assemblySpeakerDiarization
             prefs[Keys.NARA_GRADIO_URL] = config.naraGradioUrl.trim().trimEnd('/')
                 .ifBlank { ApiKeysConfig.DEFAULT_NARA_GRADIO_URL }
             prefs[Keys.NARA_HF_TOKEN] = config.naraHfToken.trim()

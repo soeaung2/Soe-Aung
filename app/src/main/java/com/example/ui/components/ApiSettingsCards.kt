@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AiApiConfig
 import com.example.data.ApiKeysConfig
 import com.example.data.ApiProvidersDiagnosticsState
 import com.example.data.NaraConnectionStatus
@@ -88,6 +89,8 @@ fun ApiSettingsCardsColumn(
     onTestGroqConnection: (String) -> Unit,
     onSaveAssemblyKey: (String) -> Unit,
     onTestAssemblyConnection: (String) -> Unit,
+    onTestAssemblyTranscription: (key: String, speakerDiarization: Boolean) -> Unit = { _, _ -> },
+    onToggleSpeakerDiarization: (Boolean) -> Unit = {},
     onSaveNaraSettings: (gradioUrl: String, hfToken: String, voice: NaraVoice, normalizeNumbers: Boolean) -> Unit,
     onTestNaraConnection: (gradioUrl: String, hfToken: String) -> Unit,
     onTestNaraVoice: (gradioUrl: String, hfToken: String, voiceId: String, normalizeNumbers: Boolean) -> Unit,
@@ -99,6 +102,7 @@ fun ApiSettingsCardsColumn(
 ) {
     var groqKey by remember(currentKeys.groqApiKey) { mutableStateOf(currentKeys.groqApiKey) }
     var assemblyKey by remember(currentKeys.assemblyAiApiKey) { mutableStateOf(currentKeys.assemblyAiApiKey) }
+    var assemblyDiarization by remember(currentKeys.assemblySpeakerDiarization) { mutableStateOf(currentKeys.assemblySpeakerDiarization) }
     var gradioUrl by remember(currentKeys.naraGradioUrl) { mutableStateOf(currentKeys.naraGradioUrl) }
     var hfToken by remember(currentKeys.naraHfToken) { mutableStateOf(currentKeys.naraHfToken) }
     var normalizeNumbers by remember(currentKeys.naraNormalizeNumbers) { mutableStateOf(currentKeys.naraNormalizeNumbers) }
@@ -112,7 +116,7 @@ fun ApiSettingsCardsColumn(
         // Card A. Groq API
         ApiProviderCard(
             title = "Groq API",
-            subtitle = "မြန်မာဘာသာပြန်နှင့် Whisper Transcribe",
+            subtitle = "Primary: ${AiApiConfig.GROQ_PRIMARY_MODEL} • Fallback: ${AiApiConfig.GROQ_FALLBACK_MODEL}",
             icon = Icons.Rounded.Translate,
             keyLabel = "Groq API Key",
             keyValue = groqKey,
@@ -134,7 +138,7 @@ fun ApiSettingsCardsColumn(
         // Card B. AssemblyAI
         ApiProviderCard(
             title = "AssemblyAI",
-            subtitle = "Speaker ခွဲခြားမှုနှင့် စက္ကန့်မှတ်တမ်း Transcribe",
+            subtitle = "Model: ${AiApiConfig.ASSEMBLY_MODEL_UNIVERSAL_2} • Auto Language & Speaker Labels",
             icon = Icons.Rounded.GraphicEq,
             keyLabel = "AssemblyAI API Key",
             keyValue = assemblyKey,
@@ -150,7 +154,95 @@ fun ApiSettingsCardsColumn(
             getKeyTag = "assembly_get_key_button",
             saveTag = "assembly_save_button",
             testTag = "assembly_test_connection_button",
-            statusTag = "assembly_connection_status"
+            statusTag = "assembly_connection_status",
+            extraContent = {
+                // Free Credit & Speaker Diarization Add-On Disclosure (Never auto-upgrades)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Speaker Diarization (speaker_labels)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = DarkNavy
+                        )
+                        Text(
+                            text = "${AiApiConfig.ASSEMBLY_BASE_COST_NOTE}\n${AiApiConfig.ASSEMBLY_DIARIZATION_COST_NOTE}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedGray
+                        )
+                    }
+                    Switch(
+                        checked = assemblyDiarization,
+                        onCheckedChange = { enabled ->
+                            assemblyDiarization = enabled
+                            onToggleSpeakerDiarization(enabled)
+                        },
+                        colors = lightSwitchColors(),
+                        modifier = Modifier.testTag("assembly_diarization_switch")
+                    )
+                }
+
+                // Separate Real Transcription Test Status + Action Button
+                val txStyle = when (providersDiagnostics.assemblyTranscriptTestStatus) {
+                    ProviderConnectionStatus.CONNECTED -> Triple(SoftGreenBg, SoftGreenBorder, SoftGreenText)
+                    ProviderConnectionStatus.ERROR -> Triple(SoftRedBg, SoftRedBorder, SoftRedText)
+                    ProviderConnectionStatus.TESTING -> Triple(SoftSkyBlue, LightBlue, SoftBlue)
+                    ProviderConnectionStatus.NOT_TESTED -> Triple(PendingBgGray, LightBorderGray, MutedGray)
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = txStyle.first,
+                    border = BorderStroke(1.dp, txStyle.second)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = providersDiagnostics.assemblyTranscriptTestStatus.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = txStyle.third,
+                            modifier = Modifier.testTag("assembly_transcript_test_status")
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = providersDiagnostics.assemblyTranscriptTestMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DarkNavy,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { onTestAssemblyTranscription(assemblyKey.trim(), assemblyDiarization) },
+                    enabled = !providersDiagnostics.isTestingAssemblyTranscript && !providersDiagnostics.isTestingAssembly,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, SoftBlue.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("assembly_test_transcription_button")
+                ) {
+                    if (providersDiagnostics.isTestingAssemblyTranscript) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = SoftBlue)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Testing Transcription...", style = MaterialTheme.typography.bodySmall, color = SoftBlue)
+                    } else {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = SoftBlue, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Test Transcription (universal-2)", style = MaterialTheme.typography.bodySmall, color = SoftBlue)
+                    }
+                }
+            }
         )
 
         // Card C. Nara Mini V1 TTS (Preserves full Gradio /gradio_api/info & /generate contract)
@@ -544,6 +636,7 @@ fun ApiSettingsCardsColumn(
                         currentKeys.copy(
                             groqApiKey = groqKey.trim(),
                             assemblyAiApiKey = assemblyKey.trim(),
+                            assemblySpeakerDiarization = assemblyDiarization,
                             naraGradioUrl = gradioUrl.trim().trimEnd('/'),
                             naraHfToken = hfToken.trim(),
                             naraNormalizeNumbers = normalizeNumbers,
@@ -588,7 +681,8 @@ private fun ApiProviderCard(
     getKeyTag: String,
     saveTag: String,
     testTag: String,
-    statusTag: String
+    statusTag: String,
+    extraContent: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
     var showKey by remember { mutableStateOf(false) }
@@ -763,6 +857,8 @@ private fun ApiProviderCard(
                     Text("Test Connection", style = MaterialTheme.typography.bodySmall, color = PureWhite, maxLines = 1)
                 }
             }
+
+            extraContent?.invoke()
         }
     }
 }

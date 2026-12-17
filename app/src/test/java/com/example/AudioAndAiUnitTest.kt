@@ -2,6 +2,8 @@ package com.example
 
 import com.example.data.AudioPipeline
 import com.example.data.TimedPcmClip
+import com.example.data.TimedSegment
+import com.example.ui.StudioViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -83,5 +85,44 @@ class AudioAndAiUnitTest {
         assertNotNull(parsed)
         assertEquals(input.size, parsed!!.size)
         assertEquals(input[500], parsed[500])
+    }
+
+    @Test
+    fun `trimSilenceWithFade removes leading and trailing silence for crisp actor sync`() {
+        val sampleRate = 24000
+        val leadingSilence = ShortArray(sampleRate / 2) { 0 } // 500ms silence
+        val activeSpeech = ShortArray(sampleRate / 2) { 4500 } // 500ms speech
+        val trailingSilence = ShortArray(sampleRate / 2) { 0 } // 500ms silence
+        val full = leadingSilence + activeSpeech + trailingSilence
+
+        val trimmed = AudioPipeline.trimSilenceWithFade(full, sampleRate)
+        assertTrue("Trimmed clip should strip most silence", trimmed.size < full.size - (sampleRate / 2))
+        assertTrue("Trimmed clip retains spoken energy", trimmed.any { abs(it.toInt()) > 3000 })
+    }
+
+    @Test
+    fun `normalizeVoiceoverRms balances soft character audio cleanly without clipping`() {
+        val quiet = ShortArray(4800) { i -> if (i % 2 == 0) 900 else -900 }
+        val normalized = AudioPipeline.normalizeVoiceoverRms(quiet)
+        val maxAmp = normalized.maxOf { abs(it.toInt()) }
+        assertTrue("Quiet speech RMS should increase noticeably ($maxAmp)", maxAmp > 1500)
+        assertTrue("Peak must remain safely below Short.MAX_VALUE ($maxAmp)", maxAmp <= 31_000)
+    }
+
+    @Test
+    fun `assignCharacterVoicesByGender matches female and male Nara voices cleanly`() {
+        val segments = listOf(
+            TimedSegment(0, 0L, 2000L, "Hello sir.", "မင်္ဂလာပါရှင့်။", speaker = "Speaker A", speakerGender = "female"),
+            TimedSegment(1, 2200L, 4500L, "Good morning.", "မင်္ဂလာပါဗျာ။", speaker = "Speaker B", speakerGender = "male"),
+            TimedSegment(2, 4800L, 6500L, "I'm ready.", "အသင့်ဖြစ်ပါပြီ။", speaker = "Speaker C", speakerGender = "female")
+        )
+        val map = StudioViewModel.assignCharacterVoicesByGender(
+            segments = segments,
+            supportedVoices = listOf("shoon", "thazin", "ko-banyar", "htet-myat"),
+            defaultVoice = "shoon"
+        )
+        assertEquals("shoon", map["Speaker A"])
+        assertEquals("ko-banyar", map["Speaker B"])
+        assertEquals("thazin", map["Speaker C"])
     }
 }

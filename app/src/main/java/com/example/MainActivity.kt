@@ -79,6 +79,13 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                             onTestAssemblyConnection = viewModel::testAssemblyConnection,
+                            onTestAssemblyTranscription = viewModel::testAssemblyTranscription,
+                            onToggleSpeakerDiarization = { enabled ->
+                                viewModel.updateApiKeysAndSave(
+                                    transform = { it.copy(assemblySpeakerDiarization = enabled) },
+                                    toastMessage = if (enabled) "Speaker Diarization ဖွင့်ထားပါပြီ။" else "Speaker Diarization ပိတ်ထားပါပြီ။"
+                                )
+                            },
                             onSaveNaraSettings = { url, token, voice, norm ->
                                 viewModel.updateApiKeysAndSave(
                                     transform = {
@@ -151,6 +158,13 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                         onTestAssemblyConnection = viewModel::testAssemblyConnection,
+                        onTestAssemblyTranscription = viewModel::testAssemblyTranscription,
+                        onToggleSpeakerDiarization = { enabled ->
+                            viewModel.updateApiKeysAndSave(
+                                transform = { it.copy(assemblySpeakerDiarization = enabled) },
+                                toastMessage = if (enabled) "Speaker Diarization ဖွင့်ထားပါပြီ။" else "Speaker Diarization ပိတ်ထားပါပြီ။"
+                            )
+                        },
                         onSaveNaraSettings = { url, token, voice, norm ->
                             viewModel.updateApiKeysAndSave(
                                 transform = {

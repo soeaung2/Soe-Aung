@@ -51,8 +51,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import com.example.data.AiApiConfig
+import com.example.data.ApiHttpException
+import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
@@ -220,11 +225,14 @@ class BurmaDubEndToEndTest {
         composeRule.onNodeWithTag("groq_test_connection_button").performScrollTo().performClick()
         assertEquals("gsk_test_123", testedGroqKey)
 
-        // Card B: AssemblyAI
+        // Card B: AssemblyAI (Auth + Diarization Switch + Separate Transcription Test)
         composeRule.onNodeWithTag("assembly_key_input").performScrollTo().performTextInput("aai_test_456")
         composeRule.onNodeWithTag("assembly_connection_status").performScrollTo().assertTextContains("Not Tested", substring = true)
         composeRule.onNodeWithTag("assembly_test_connection_button").performScrollTo().performClick()
         assertEquals("aai_test_456", testedAssemblyKey)
+        composeRule.onNodeWithTag("assembly_diarization_switch").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("assembly_transcript_test_status").performScrollTo().assertTextContains("Not Tested", substring = true)
+        composeRule.onNodeWithTag("assembly_test_transcription_button").performScrollTo().assertIsDisplayed()
 
         // Card C: Nara Mini V1 TTS
         composeRule.onNodeWithTag("nara_gradio_url_input").performScrollTo().assertIsDisplayed()
@@ -541,5 +549,206 @@ class BurmaDubEndToEndTest {
         )
         assertTrue(abs(totalDuration - 28_400L) <= 10L)
         assertTrue(abs(AudioPipeline.readWavDurationMs(masterWav) - 28_400L) <= 10L)
+    }
+
+    @Test
+    fun `Groq API checks models, uses gpt-oss-120b, auto-falls back to gpt-oss-20b on 404, and strips speaker labels`() = runBlocking {
+        val attemptedModels = CopyOnWriteArrayList<String>()
+        var authHeaderSeen: String? = null
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/models") { ex ->
+            authHeaderSeen = ex.requestHeaders.getFirst("Authorization")
+            val body = JSONObject().put(
+                "data",
+                JSONArray()
+                    .put(JSONObject().put("id", AiApiConfig.GROQ_PRIMARY_MODEL))
+                    .put(JSONObject().put("id", AiApiConfig.GROQ_FALLBACK_MODEL))
+                    .put(JSONObject().put("id", AiApiConfig.GROQ_OPTIONAL_PREVIEW_MODEL))
+            ).toString().toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/chat/completions") { ex ->
+            val reqJson = JSONObject(ex.requestBody.bufferedReader().readText())
+            val model = reqJson.getString("model")
+            attemptedModels += model
+            if (model == AiApiConfig.GROQ_PRIMARY_MODEL) {
+                val err = """{"error":{"message":"model_not_found","code":"model_not_found"}}""".toByteArray()
+                ex.sendResponseHeaders(404, err.size.toLong())
+                ex.responseBody.use { it.write(err) }
+            } else {
+                val innerContent = JSONObject().put(
+                    "translations",
+                    JSONArray()
+                        .put(JSONObject().put("index", 0).put("speaker_gender", "female").put("burmese", "Speaker A: ရှင် ဘယ်သွားမလို့လဲ။"))
+                        .put(JSONObject().put("index", 1).put("speaker_gender", "male").put("burmese", "ငါ အိမ်ပြန်တော့မယ်ဗျာ။"))
+                ).toString()
+                val chatResp = JSONObject().put(
+                    "choices",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "message",
+                            JSONObject().put("role", "assistant").put("content", "```json\n$innerContent\n```")
+                        )
+                    )
+                ).toString().toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, chatResp.size.toLong())
+                ex.responseBody.use { it.write(chatResp) }
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            val clients = AiServiceClients(groqBaseUrl = baseUrl)
+
+            val conn = clients.testGroqConnection("gsk_live_test")
+            assertEquals("Bearer gsk_live_test", authHeaderSeen)
+            assertTrue(conn.modelCheck.primaryAvailable)
+            assertTrue(conn.modelCheck.fallbackAvailable)
+            assertTrue(conn.summaryMessage.contains(AiApiConfig.GROQ_PRIMARY_MODEL))
+
+            val input = listOf(
+                TimedSegment(0, 500L, 2100L, "Where are you going?", speaker = "Speaker A"),
+                TimedSegment(1, 2400L, 4200L, "I am going home.", speaker = "Speaker B")
+            )
+            val translated = clients.translateToNaturalBurmese(input, "gsk_live_test")
+
+            assertEquals(listOf(AiApiConfig.GROQ_PRIMARY_MODEL, AiApiConfig.GROQ_FALLBACK_MODEL), attemptedModels.toList())
+            assertFalse("Must never use decommissioned llama-3.3-70b-versatile", attemptedModels.contains("llama-3.3-70b-versatile"))
+            assertEquals(500L, translated[0].startMs)
+            assertEquals(2100L, translated[0].endMs)
+            assertEquals("female", translated[0].speakerGender)
+            assertEquals("male", translated[1].speakerGender)
+            assertEquals("ရှင် ဘယ်သွားမလို့လဲ။", translated[0].burmeseText)
+            assertEquals("ငါ အိမ်ပြန်တော့မယ်ဗျာ။", translated[1].burmeseText)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `safe JSON repair recovers fenced or truncated Groq JSON and rejects unrepairable output`() {
+        val clients = AiServiceClients()
+        val fencedWithTrailingComma = """
+            ```json
+            {"translations": [
+              {"index": 0, "speaker_gender": "male", "burmese": "ဟုတ်ကဲ့ပါဗျာ။",},
+              {"index": 1, "speaker_gender": "female", "burmese": "ကျေးဇူးတင်ပါတယ်ရှင့်။",},
+            ]}
+            ```
+        """.trimIndent()
+        val parsed = clients.parseAndRepairTranslationJson(fencedWithTrailingComma)
+        assertEquals(2, parsed.size)
+        assertEquals("ဟုတ်ကဲ့ပါဗျာ။", parsed[0].burmese)
+        assertEquals("female", parsed[1].speakerGender)
+
+        val truncatedArray = """{"translations":[{"index":0,"speaker_gender":"male","burmese":"လာခဲ့ပါ။"},{"index":1,"burmese":"trunc"""
+        val salvaged = clients.parseAndRepairTranslationJson(truncatedArray)
+        assertEquals(1, salvaged.size)
+        assertEquals("လာခဲ့ပါ။", salvaged[0].burmese)
+
+        try {
+            clients.parseAndRepairTranslationJson("not json at all without items")
+            fail("Must throw explicit IOException on unrepairable content")
+        } catch (expected: IOException) {
+            assertTrue(expected.message!!.contains("JSON"))
+        }
+
+        val err401 = clients.buildClassifiedHttpException("Groq", "Groq Models", 401, "Invalid API key")
+        val err402 = clients.buildClassifiedHttpException("AssemblyAI", "AssemblyAI", 402, "Out of free credits")
+        val err429 = clients.buildClassifiedHttpException("AssemblyAI", "AssemblyAI Poll", 429, "Too many requests")
+        assertTrue(err401.message!!.contains("401"))
+        assertTrue(err402.message!!.contains("402"))
+        assertTrue(err429.message!!.contains("429"))
+    }
+
+    @Test
+    fun `AssemblyAI uses raw Authorization header, speech_models universal-2, language_detection, speaker toggle, and Retry-After`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val authHeaders = CopyOnWriteArrayList<String>()
+        var capturedTranscriptPayload: JSONObject? = null
+        var pollCount = 0
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v2/upload") { ex ->
+            authHeaders += ex.requestHeaders.getFirst("authorization").orEmpty()
+            val body = JSONObject().put("upload_url", "https://cdn.assemblyai.com/upload/sample123").toString().toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/v2/transcript") { ex ->
+            authHeaders += ex.requestHeaders.getFirst("authorization").orEmpty()
+            val path = ex.requestURI.path
+            if (ex.requestMethod.equals("POST", ignoreCase = true) && path == "/v2/transcript") {
+                capturedTranscriptPayload = JSONObject(ex.requestBody.bufferedReader().readText())
+                val created = JSONObject().put("id", "tx_uni2_001").put("status", "queued").toString().toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, created.size.toLong())
+                ex.responseBody.use { it.write(created) }
+            } else if (path == "/v2/transcript/tx_uni2_001") {
+                pollCount++
+                if (pollCount == 1) {
+                    val rateBody = """{"error":"Too many requests. Try again later."}""".toByteArray()
+                    ex.responseHeaders.add("Retry-After", "1")
+                    ex.sendResponseHeaders(429, rateBody.size.toLong())
+                    ex.responseBody.use { it.write(rateBody) }
+                } else {
+                    val completed = JSONObject().apply {
+                        put("id", "tx_uni2_001")
+                        put("status", "completed")
+                        put("language_code", "my")
+                        put("text", "မင်္ဂလာပါ နေကောင်းလား")
+                        put(
+                            "utterances",
+                            JSONArray()
+                                .put(JSONObject().put("speaker", "A").put("start", 200L).put("end", 1600L).put("text", "မင်္ဂလာပါ"))
+                                .put(JSONObject().put("speaker", "B").put("start", 1900L).put("end", 3500L).put("text", "နေကောင်းလား"))
+                        )
+                    }.toString().toByteArray()
+                    ex.responseHeaders.add("Content-Type", "application/json")
+                    ex.sendResponseHeaders(200, completed.size.toLong())
+                    ex.responseBody.use { it.write(completed) }
+                }
+            } else {
+                val listResp = JSONObject().put("transcripts", JSONArray()).toString().toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, listResp.size.toLong())
+                ex.responseBody.use { it.write(listResp) }
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            val clients = AiServiceClients(assemblyBaseUrl = baseUrl)
+
+            val connMsg = clients.testAssemblyConnection("aai_raw_key_999")
+            assertTrue(connMsg.contains(AiApiConfig.ASSEMBLY_MODEL_UNIVERSAL_2))
+
+            val testResult = clients.testAssemblyTranscription(
+                cacheDir = context.cacheDir,
+                apiKey = "aai_raw_key_999",
+                speakerDiarization = true
+            )
+            assertEquals("tx_uni2_001", testResult.transcriptId)
+            assertEquals("my", testResult.detectedLanguage)
+            assertTrue(testResult.summaryMessage.contains(AiApiConfig.ASSEMBLY_MODEL_UNIVERSAL_2))
+
+            assertTrue(authHeaders.isNotEmpty())
+            assertTrue("AssemblyAI Authorization must NOT have Bearer prefix", authHeaders.all { it == "aai_raw_key_999" })
+
+            val payload = capturedTranscriptPayload!!
+            assertEquals("https://cdn.assemblyai.com/upload/sample123", payload.getString("audio_url"))
+            assertEquals(true, payload.getBoolean("language_detection"))
+            assertEquals(true, payload.getBoolean("speaker_labels"))
+            val speechModels = payload.getJSONArray("speech_models")
+            assertEquals(1, speechModels.length())
+            assertEquals(AiApiConfig.ASSEMBLY_MODEL_UNIVERSAL_2, speechModels.getString(0))
+            assertTrue("429 Retry-After retry should have occurred", pollCount >= 2)
+        } finally {
+            server.stop(0)
+        }
     }
 }

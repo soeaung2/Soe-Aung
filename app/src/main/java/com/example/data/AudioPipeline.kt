@@ -356,6 +356,74 @@ object AudioPipeline {
     }
 
     /**
+     * Trims leading and trailing digital silence from a Nara Mini V1 WAV clip so spoken Burmese
+     * begins crisply at the original actor's startMs, while retaining smooth 6ms boundary fades.
+     */
+    fun trimSilenceWithFade(
+        samples: ShortArray,
+        sampleRate: Int = 24000,
+        threshold: Int = 180
+    ): ShortArray {
+        if (samples.isEmpty()) return samples
+        var firstIdx = -1
+        for (i in samples.indices) {
+            if (kotlin.math.abs(samples[i].toInt()) >= threshold) {
+                firstIdx = i
+                break
+            }
+        }
+        if (firstIdx < 0) return samples
+
+        var lastIdx = firstIdx
+        for (i in samples.lastIndex downTo firstIdx) {
+            if (kotlin.math.abs(samples[i].toInt()) >= threshold) {
+                lastIdx = i
+                break
+            }
+        }
+
+        val pad = (sampleRate * 15) / 1000 // 15ms natural breath buffer
+        val start = (firstIdx - pad).coerceAtLeast(0)
+        val end = (lastIdx + pad).coerceAtMost(samples.lastIndex)
+        if (start == 0 && end == samples.lastIndex) return samples
+
+        val trimmed = samples.copyOfRange(start, end + 1)
+        val fadeLen = minOf((sampleRate * 6) / 1000, trimmed.size / 6)
+        for (k in 0 until fadeLen) {
+            val gain = k.toFloat() / fadeLen.toFloat()
+            trimmed[k] = (trimmed[k] * gain).roundToInt().toShort()
+            val tailIdx = trimmed.lastIndex - k
+            trimmed[tailIdx] = (trimmed[tailIdx] * gain).roundToInt().toShort()
+        }
+        return trimmed
+    }
+
+    /**
+     * Normalizes voiceover loudness so different Nara character voices (shoon/thazin/ko-banyar/htet-myat)
+     * sound balanced and clear throughout the recap without clipping.
+     */
+    fun normalizeVoiceoverRms(
+        samples: ShortArray,
+        targetRms: Double = 4200.0
+    ): ShortArray {
+        if (samples.isEmpty()) return samples
+        var sumSq = 0.0
+        for (s in samples) {
+            val v = s.toDouble()
+            sumSq += v * v
+        }
+        val rms = kotlin.math.sqrt(sumSq / samples.size.toDouble())
+        if (rms < 120.0) return samples
+
+        val gain = (targetRms / rms).coerceIn(0.65, 2.2)
+        if (kotlin.math.abs(gain - 1.0) < 0.05) return samples
+
+        return ShortArray(samples.size) { i ->
+            (samples[i] * gain).roundToInt().coerceIn(-31_000, 31_000).toShort()
+        }
+    }
+
+    /**
      * Builds a single continuous WAV file whose duration matches [totalDurationMs] to the millisecond,
      * containing Myanmar Voiceover audio synchronized to dialogue timestamps.
      */
@@ -396,7 +464,9 @@ object AudioPipeline {
                 nextStartSample
             )
             val availableSamples = (slotEndSample - startSample).coerceAtLeast(1)
-            val fitted = fitPcmToSlot(clip.pcmSamples, availableSamples)
+            val trimmed = trimSilenceWithFade(clip.pcmSamples, sampleRate)
+            val normalized = normalizeVoiceoverRms(trimmed)
+            val fitted = fitPcmToSlot(normalized, availableSamples)
 
             // Duck background slightly during active speech
             for (j in fitted.indices) {
