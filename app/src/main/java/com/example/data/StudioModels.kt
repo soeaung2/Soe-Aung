@@ -11,53 +11,90 @@ enum class NaraVoice(val voiceId: String, val displayName: String) {
     SHOON("shoon", "Shoon (Female)"),
     THAZIN("thazin", "Thazin (Female)"),
     KO_BANYAR("ko-banyar", "Ko Banyar (Male)"),
-    HTET_MYAT("htet-myat", "Htet Myat (Male)")
+    HTET_MYAT("htet-myat", "Htet Myat (Male)");
+
+    companion object {
+        fun fromId(id: String): NaraVoice? = entries.firstOrNull { it.voiceId == id }
+    }
 }
 
 data class ApiKeysConfig(
     val groqApiKey: String = "",
     val assemblyAiApiKey: String = "",
-    val naraApiKey: String = "",
+    val naraGradioUrl: String = DEFAULT_NARA_GRADIO_URL,
+    val naraHfToken: String = "",
+    val naraNormalizeNumbers: Boolean = true,
     val sttProvider: SttProvider = SttProvider.ASSEMBLY_AI,
     val naraVoice: NaraVoice = NaraVoice.SHOON
 ) {
     companion object {
+        const val DEFAULT_NARA_GRADIO_URL = "https://hugging-apps-nara-mini-v1-tts.hf.space"
+        const val NARA_SPACE_URL = "https://huggingface.co/spaces/hugging-apps/nara-mini-v1-tts"
         const val GROQ_KEY_URL = "https://console.groq.com/keys"
         const val ASSEMBLY_KEY_URL = "https://www.assemblyai.com/app/account"
-        const val NARA_KEY_URL = "https://naraaudio.app/developers"
+        const val NARA_KEY_URL = "https://huggingface.co/settings/tokens"
     }
 
     fun hasRequiredKeys(): Boolean {
         val hasStt = when (sttProvider) {
-            SttProvider.ASSEMBLY_AI -> assemblyAiApiKey.isNotBlank() || groqApiKey.isNotBlank()
+            SttProvider.ASSEMBLY_AI -> assemblyAiApiKey.isNotBlank()
             SttProvider.GROQ_WHISPER -> groqApiKey.isNotBlank()
         }
-        return hasStt && groqApiKey.isNotBlank() && naraApiKey.isNotBlank()
+        return hasStt && groqApiKey.isNotBlank() && naraGradioUrl.trim().startsWith("http")
     }
 }
+
+data class GradioSchemaInfo(
+    val endpointName: String,
+    val parameterNames: List<String>,
+    val supportedVoices: List<String>,
+    val supportsNormalizeNumbers: Boolean,
+    val authMode: String
+)
+
+enum class NaraConnectionStatus(val label: String) {
+    NOT_TESTED("Not Tested"),
+    TESTING("Testing..."),
+    SCHEMA_VERIFIED("Schema Ready (Run Test Voice)"),
+    CONNECTED("Connected ✓"),
+    ERROR("Connection Error")
+}
+
+data class NaraTtsDiagnosticsState(
+    val connectionStatus: NaraConnectionStatus = NaraConnectionStatus.NOT_TESTED,
+    val schemaStatusMessage: String = "Schema မစစ်ဆေးရသေးပါ (/gradio_api/info)",
+    val availableVoices: List<String> = emptyList(),
+    val schemaInfo: GradioSchemaInfo? = null,
+    val errorMessage: String? = null,
+    val testAudioPath: String? = null,
+    val testAudioDurationMs: Long = 0L,
+    val isTestingConnection: Boolean = false,
+    val isTestingVoice: Boolean = false,
+    val isPlayingTestAudio: Boolean = false
+)
 
 data class SubtitleStyleConfig(
     val textColorArgb: Int = AndroidColor.WHITE,
     val outlineColorArgb: Int = AndroidColor.BLACK,
     val outlineWidthPx: Float = 8f,
-    val verticalPositionFraction: Float = 0.78f, // 0f = top, 1f = bottom
+    val verticalPositionFraction: Float = 0.78f,
     val isBold: Boolean = true,
     val fontSizeSp: Float = 22f
 )
 
 data class BlurMaskConfig(
     val enabled: Boolean = true,
-    val verticalPositionFraction: Float = 0.85f, // 0f = top, 1f = bottom
+    val verticalPositionFraction: Float = 0.85f,
     val widthFraction: Float = 0.86f,
     val heightFraction: Float = 0.10f,
-    val frostIntensity: Float = 0.42f // translucent frosted glass intensity
+    val frostIntensity: Float = 0.42f
 )
 
 data class BrandingConfig(
     val logoUriString: String? = null,
     val logoXFraction: Float = 0.12f,
     val logoYFraction: Float = 0.08f,
-    val logoSizeFraction: Float = 0.14f, // relative to 9:16 width
+    val logoSizeFraction: Float = 0.14f,
     val watermarkText: String = "NT Recap",
     val watermarkXFraction: Float = 0.82f,
     val watermarkYFraction: Float = 0.08f,
@@ -81,7 +118,7 @@ enum class ProcessStepType(val title: String, val burmeseHint: String) {
     TRANSLATE("Translate", "နေ့စဉ်သုံး မြန်မာစကားသို့ ဘာသာပြန်နေသည်"),
     TIMELINE_CAPTION("Timeline & Caption", "Nara Mini V1 ဖြင့် အချိန်ကိုက် အသံသွင်းနေသည်"),
     SUBTITLES("Subtitles", "မြန်မာစာတန်းထိုး အလွှာ ပြင်ဆင်နေသည်"),
-    RENDER_VIDEO("Render Video", "9:16 ဗီဒီယို အပြည့်အစုံ ထုတ်လုပ်နေသည်")
+    RENDER_VIDEO("Render Video", "9:16 (720×1280) ဗီဒီယို ထုတ်လုပ်နေသည်")
 }
 
 enum class StepStatus {
@@ -97,13 +134,25 @@ data class ProcessStepState(
     val detail: String = ""
 )
 
+enum class DialogueTtsStatus(val label: String) {
+    PENDING("Pending"),
+    GENERATING("Generating..."),
+    READY("Ready ✓"),
+    FAILED("Failed")
+}
+
 data class TimedSegment(
     val index: Int,
     val startMs: Long,
     val endMs: Long,
     val originalText: String,
     val burmeseText: String = "",
-    val ttsAudioPath: String? = null
+    val speaker: String = "Speaker A",
+    val assignedVoiceId: String = "shoon",
+    val ttsAudioPath: String? = null,
+    val ttsDurationMs: Long = 0L,
+    val ttsStatus: DialogueTtsStatus = DialogueTtsStatus.PENDING,
+    val ttsError: String? = null
 ) {
     val durationMs: Long get() = (endMs - startMs).coerceAtLeast(150L)
 }

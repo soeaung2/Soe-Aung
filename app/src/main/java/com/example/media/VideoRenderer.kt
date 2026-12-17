@@ -69,8 +69,8 @@ object VideoRenderer {
 
         val videoEffects = mutableListOf<Effect>()
         videoEffects += Presentation.createForWidthAndHeight(
-            1080,
-            1920,
+            720,
+            1280,
             Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
         )
         if (blurConfig.enabled) {

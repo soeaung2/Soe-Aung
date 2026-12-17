@@ -17,14 +17,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -34,6 +38,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -43,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -51,21 +57,34 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.ApiKeysConfig
+import com.example.data.NaraConnectionStatus
+import com.example.data.NaraTtsDiagnosticsState
 import com.example.data.NaraVoice
 import com.example.data.SttProvider
+import com.example.ui.theme.CoralError
 import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.JetBrainsMonoFamily
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(
     currentKeys: ApiKeysConfig,
+    naraDiagnostics: NaraTtsDiagnosticsState,
     onDismiss: () -> Unit,
-    onSaveAndChange: (ApiKeysConfig) -> Unit
+    onSaveAndChange: (ApiKeysConfig) -> Unit,
+    onTestNaraConnection: (gradioUrl: String, hfToken: String) -> Unit,
+    onTestNaraVoice: (gradioUrl: String, hfToken: String, voiceId: String, normalizeNumbers: Boolean) -> Unit,
+    onReplayTestAudio: () -> Unit
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     var groqKey by remember(currentKeys.groqApiKey) { mutableStateOf(currentKeys.groqApiKey) }
     var assemblyKey by remember(currentKeys.assemblyAiApiKey) { mutableStateOf(currentKeys.assemblyAiApiKey) }
-    var naraKey by remember(currentKeys.naraApiKey) { mutableStateOf(currentKeys.naraApiKey) }
+    var gradioUrl by remember(currentKeys.naraGradioUrl) { mutableStateOf(currentKeys.naraGradioUrl) }
+    var hfToken by remember(currentKeys.naraHfToken) { mutableStateOf(currentKeys.naraHfToken) }
+    var showHfToken by remember { mutableStateOf(false) }
+    var normalizeNumbers by remember(currentKeys.naraNormalizeNumbers) { mutableStateOf(currentKeys.naraNormalizeNumbers) }
     var sttProvider by remember(currentKeys.sttProvider) { mutableStateOf(currentKeys.sttProvider) }
     var naraVoice by remember(currentKeys.naraVoice) { mutableStateOf(currentKeys.naraVoice) }
 
@@ -92,11 +111,11 @@ fun SettingsSheet(
                 )
                 Column {
                     Text(
-                        text = "API Keys & Engine Settings",
+                        text = "API Keys & Nara Mini V1 Settings",
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(
-                        text = "Built-in AI မသုံးဘဲ ကိုယ်ပိုင် Key များဖြင့် တိုက်ရိုက်ချိတ်ဆက်အသုံးပြုပါ",
+                        text = "Groq, AssemblyAI နှင့် Nara Mini V1 Burmese TTS Engine",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -119,7 +138,7 @@ fun SettingsSheet(
             // 2. AssemblyAI API Key Card
             ApiKeyProviderCard(
                 title = "AssemblyAI API Key",
-                subtitle = "တိကျသော စကားပြောစက္ကန့်မှတ်တမ်း Transcribe",
+                subtitle = "Speaker ခွဲခြားမှုနှင့် စက္ကန့်မှတ်တမ်း Transcribe",
                 icon = Icons.Rounded.GraphicEq,
                 value = assemblyKey,
                 onValueChange = { assemblyKey = it },
@@ -129,18 +148,296 @@ fun SettingsSheet(
                 getKeyTag = "assembly_get_key_button"
             )
 
-            // 3. Nara Mini V1 TTS Key Card
-            ApiKeyProviderCard(
-                title = "Nara Mini V1 TTS Key",
-                subtitle = "သဘာဝကျသော မြန်မာအသံသွင်း (nara-mini-1)",
-                icon = Icons.Rounded.RecordVoiceOver,
-                value = naraKey,
-                onValueChange = { naraKey = it },
-                placeholder = "nara_sk_...",
-                keyUrl = ApiKeysConfig.NARA_KEY_URL,
-                inputTag = "nara_key_input",
-                getKeyTag = "nara_get_key_button"
-            )
+            // 3. Nara Mini V1 TTS Gradio Backend Card (PART 1, 2, 3, 6)
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(
+                    1.dp,
+                    when (naraDiagnostics.connectionStatus) {
+                        NaraConnectionStatus.CONNECTED -> EmeraldSuccess
+                        NaraConnectionStatus.ERROR -> CoralError
+                        NaraConnectionStatus.SCHEMA_VERIFIED -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.outline
+                    }
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RecordVoiceOver,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column {
+                                Text("Nara Mini V1 TTS (Gradio)", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = "Model: YeeNyunn/nara-mini-v1",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(ApiKeysConfig.NARA_KEY_URL))
+                                    )
+                                }
+                            },
+                            modifier = Modifier.testTag("nara_get_key_button")
+                        ) {
+                            Text("Get Token")
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = "Get HF Token",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    // Gradio Service URL Input
+                    OutlinedTextField(
+                        value = gradioUrl,
+                        onValueChange = { gradioUrl = it },
+                        label = { Text("Gradio Service URL") },
+                        placeholder = { Text(ApiKeysConfig.DEFAULT_NARA_GRADIO_URL) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("nara_gradio_url_input")
+                    )
+
+                    // HF Token Input (Password Mask)
+                    OutlinedTextField(
+                        value = hfToken,
+                        onValueChange = { hfToken = it },
+                        label = { Text("HF Token (Optional for Public Space)") },
+                        placeholder = { Text("hf_... (Private Space အတွက် လိုအပ်သည်)") },
+                        singleLine = true,
+                        visualTransformation = if (showHfToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showHfToken = !showHfToken }) {
+                                Icon(
+                                    imageVector = if (showHfToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showHfToken) "Hide token" else "Show token"
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("nara_hf_token_input")
+                    )
+
+                    // Connection Status & Schema Status
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Connection Status", style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    text = naraDiagnostics.connectionStatus.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = when (naraDiagnostics.connectionStatus) {
+                                        NaraConnectionStatus.CONNECTED -> EmeraldSuccess
+                                        NaraConnectionStatus.ERROR -> CoralError
+                                        NaraConnectionStatus.SCHEMA_VERIFIED -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.testTag("nara_connection_status")
+                                )
+                            }
+                            Text(
+                                text = naraDiagnostics.schemaStatusMessage,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("nara_schema_status")
+                            )
+                        }
+                    }
+
+                    // Test Connection & Test Voice Buttons
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onTestNaraConnection(gradioUrl, hfToken) },
+                            enabled = !naraDiagnostics.isTestingConnection && !naraDiagnostics.isTestingVoice,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("nara_test_connection_button")
+                        ) {
+                            if (naraDiagnostics.isTestingConnection) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(6.dp))
+                            } else {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            Text("Test Connection")
+                        }
+
+                        Button(
+                            onClick = {
+                                onTestNaraVoice(gradioUrl, hfToken, naraVoice.voiceId, normalizeNumbers)
+                            },
+                            enabled = !naraDiagnostics.isTestingVoice && !naraDiagnostics.isTestingConnection,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("nara_test_voice_button")
+                        ) {
+                            if (naraDiagnostics.isTestingVoice) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Testing...")
+                            } else {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Test Voice")
+                            }
+                        }
+                    }
+
+                    // Test Voice Audio Result Replay
+                    if (naraDiagnostics.testAudioPath != null && naraDiagnostics.testAudioDurationMs > 0L) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = EmeraldSuccess.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, EmeraldSuccess)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "မြန်မာအသံ ထုတ်ယူမှု အောင်မြင်ပါသည်",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = EmeraldSuccess
+                                    )
+                                    Text(
+                                        text = "Audio Duration: ${naraDiagnostics.testAudioDurationMs}ms",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily)
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onReplayTestAudio,
+                                    modifier = Modifier.testTag("nara_replay_test_audio_button")
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (naraDiagnostics.isPlayingTestAudio) "Playing" else "Play")
+                                }
+                            }
+                        }
+                    }
+
+                    // TTS Error Message Box (never fake success)
+                    naraDiagnostics.errorMessage?.let { err ->
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = CoralError.copy(alpha = 0.15f),
+                            border = BorderStroke(1.dp, CoralError)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = CoralError)
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White,
+                                    modifier = Modifier.testTag("nara_error_message")
+                                )
+                            }
+                        }
+                    }
+
+                    // Available Voice List (ONLY enabled voices verified by Gradio Schema)
+                    Text(
+                        text = if (naraDiagnostics.availableVoices.isNotEmpty()) {
+                            "Available Voices (Schema Verified)"
+                        } else {
+                            "Available Voices (Schema စစ်ဆေးပြီးမှ Voice များ Activate ဖြစ်ပါမည်)"
+                        },
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NaraVoice.entries.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                pair.forEach { voice ->
+                                    val isSupportedBySchema = naraDiagnostics.availableVoices.isEmpty() ||
+                                        voice.voiceId in naraDiagnostics.availableVoices
+                                    FilterChip(
+                                        selected = naraVoice == voice,
+                                        enabled = isSupportedBySchema,
+                                        onClick = { naraVoice = voice },
+                                        label = { Text(voice.displayName) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("nara_voice_chip_${voice.voiceId}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("မြန်မာဂဏန်းများကို စာသားဖြင့် ဖတ်ရန်", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = normalizeNumbers,
+                            onCheckedChange = { normalizeNumbers = it }
+                        )
+                    }
+                }
+            }
 
             // STT Provider Choice
             Surface(
@@ -167,29 +464,6 @@ fun SettingsSheet(
                             )
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Nara Mini V1 Voice ရွေးချယ်ရန်",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        NaraVoice.entries.chunked(2).forEach { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                pair.forEach { voice ->
-                                    FilterChip(
-                                        selected = naraVoice == voice,
-                                        onClick = { naraVoice = voice },
-                                        label = { Text(voice.displayName) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
@@ -199,7 +473,9 @@ fun SettingsSheet(
                         ApiKeysConfig(
                             groqApiKey = groqKey.trim(),
                             assemblyAiApiKey = assemblyKey.trim(),
-                            naraApiKey = naraKey.trim(),
+                            naraGradioUrl = gradioUrl.trim().trimEnd('/'),
+                            naraHfToken = hfToken.trim(),
+                            naraNormalizeNumbers = normalizeNumbers,
                             sttProvider = sttProvider,
                             naraVoice = naraVoice
                         )

@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
                         ProcessingScreen(
                             uiState = uiState,
                             onBackClick = {
+                                viewModel.stopAudioPlayback()
                                 if (uiState.isProcessing) {
                                     viewModel.cancelProcessing()
                                 }
@@ -67,7 +68,14 @@ class MainActivity : ComponentActivity() {
                             },
                             onRetryClick = { viewModel.startDubbingPipeline() },
                             onOpenSettingsClick = viewModel::openSettings,
-                            onDownloadVideoClick = viewModel::downloadRenderedVideoToGallery
+                            onDownloadVideoClick = viewModel::downloadRenderedVideoToGallery,
+                            onAssignCharacterVoice = viewModel::assignCharacterVoice,
+                            onUpdateSegmentText = viewModel::updateSegmentBurmeseText,
+                            onAssignSegmentVoice = viewModel::assignSegmentVoice,
+                            onRegenerateSegment = viewModel::regenerateSingleSegment,
+                            onPlaySegmentAudio = viewModel::playSegmentAudio,
+                            onStopAudio = viewModel::stopAudioPlayback,
+                            onRerenderEditedVideo = viewModel::rerenderVideoWithEditedDialogues
                         )
                     }
                 }
@@ -75,8 +83,12 @@ class MainActivity : ComponentActivity() {
                 if (uiState.isSettingsOpen) {
                     SettingsSheet(
                         currentKeys = uiState.apiKeys,
+                        naraDiagnostics = uiState.naraDiagnostics,
                         onDismiss = viewModel::closeSettings,
-                        onSaveAndChange = viewModel::saveAndChangeKeys
+                        onSaveAndChange = viewModel::saveAndChangeKeys,
+                        onTestNaraConnection = viewModel::testNaraConnection,
+                        onTestNaraVoice = viewModel::testNaraVoice,
+                        onReplayTestAudio = viewModel::replayTestAudio
                     )
                 }
             }

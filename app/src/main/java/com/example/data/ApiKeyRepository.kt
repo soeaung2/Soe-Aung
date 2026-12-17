@@ -19,7 +19,9 @@ class ApiKeyRepository(private val context: Context) {
     private object Keys {
         val GROQ_API_KEY = stringPreferencesKey("groq_api_key")
         val ASSEMBLY_API_KEY = stringPreferencesKey("assembly_api_key")
-        val NARA_API_KEY = stringPreferencesKey("nara_api_key")
+        val NARA_GRADIO_URL = stringPreferencesKey("nara_gradio_url")
+        val NARA_HF_TOKEN = stringPreferencesKey("nara_hf_token")
+        val NARA_NORMALIZE_NUMBERS = booleanPreferencesKey("nara_normalize_numbers")
         val STT_PROVIDER = stringPreferencesKey("stt_provider")
         val NARA_VOICE = stringPreferencesKey("nara_voice")
 
@@ -43,7 +45,10 @@ class ApiKeyRepository(private val context: Context) {
         ApiKeysConfig(
             groqApiKey = prefs[Keys.GROQ_API_KEY] ?: "",
             assemblyAiApiKey = prefs[Keys.ASSEMBLY_API_KEY] ?: "",
-            naraApiKey = prefs[Keys.NARA_API_KEY] ?: "",
+            naraGradioUrl = (prefs[Keys.NARA_GRADIO_URL] ?: ApiKeysConfig.DEFAULT_NARA_GRADIO_URL)
+                .ifBlank { ApiKeysConfig.DEFAULT_NARA_GRADIO_URL },
+            naraHfToken = prefs[Keys.NARA_HF_TOKEN] ?: "",
+            naraNormalizeNumbers = prefs[Keys.NARA_NORMALIZE_NUMBERS] ?: true,
             sttProvider = prefs[Keys.STT_PROVIDER]?.let { name ->
                 SttProvider.entries.firstOrNull { it.name == name }
             } ?: SttProvider.ASSEMBLY_AI,
@@ -57,7 +62,10 @@ class ApiKeyRepository(private val context: Context) {
         context.studioDataStore.edit { prefs ->
             prefs[Keys.GROQ_API_KEY] = config.groqApiKey.trim()
             prefs[Keys.ASSEMBLY_API_KEY] = config.assemblyAiApiKey.trim()
-            prefs[Keys.NARA_API_KEY] = config.naraApiKey.trim()
+            prefs[Keys.NARA_GRADIO_URL] = config.naraGradioUrl.trim().trimEnd('/')
+                .ifBlank { ApiKeysConfig.DEFAULT_NARA_GRADIO_URL }
+            prefs[Keys.NARA_HF_TOKEN] = config.naraHfToken.trim()
+            prefs[Keys.NARA_NORMALIZE_NUMBERS] = config.naraNormalizeNumbers
             prefs[Keys.STT_PROVIDER] = config.sttProvider.name
             prefs[Keys.NARA_VOICE] = config.naraVoice.voiceId
         }

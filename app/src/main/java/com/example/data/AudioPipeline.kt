@@ -20,7 +20,16 @@ data class TimedPcmClip(
     val pcmSamples: ShortArray
 )
 
+data class AudioProbeResult(
+    val sampleRateHz: Int,
+    val channels: Int,
+    val durationMs: Long,
+    val fileSizeBytes: Long
+)
+
 object AudioPipeline {
+
+    const val MAX_NATURAL_SPEED = 1.28
 
     fun probeVideoDurationMs(context: Context, videoUri: Uri): Long {
         val retriever = MediaMetadataRetriever()
@@ -313,29 +322,42 @@ object AudioPipeline {
     }
 
     /**
-     * Fits a spoken PCM clip into [maxTargetSamples] so voiceover segments stay synchronized
-     * with the original video's exact timestamp window without spilling into subsequent dialogue.
+     * Fits a spoken PCM clip into [maxTargetSamples] while prioritizing natural speaking speed:
+     * compresses at most up to [MAX_NATURAL_SPEED] (1.28x) so speech never sounds unnaturally fast,
+     * and applies a smooth fade-out if a hard boundary is reached.
      */
     fun fitPcmToSlot(samples: ShortArray, maxTargetSamples: Int): ShortArray {
         if (samples.isEmpty() || maxTargetSamples <= 0 || samples.size <= maxTargetSamples) {
             return samples
         }
-        val ratio = samples.size.toDouble() / maxTargetSamples.toDouble()
-        val out = ShortArray(maxTargetSamples)
-        for (i in 0 until maxTargetSamples) {
-            val srcPos = i * ratio
+        val requiredRatio = samples.size.toDouble() / maxTargetSamples.toDouble()
+        val appliedRatio = requiredRatio.coerceAtMost(MAX_NATURAL_SPEED)
+        val resampledLen = (samples.size / appliedRatio).roundToInt().coerceAtLeast(1)
+        val outLen = minOf(resampledLen, maxTargetSamples)
+        val out = ShortArray(outLen)
+        for (i in 0 until outLen) {
+            val srcPos = i * appliedRatio
             val idx0 = srcPos.toInt().coerceIn(0, samples.lastIndex)
             val idx1 = (idx0 + 1).coerceIn(0, samples.lastIndex)
             val frac = srcPos - idx0
             val interpolated = samples[idx0] * (1.0 - frac) + samples[idx1] * frac
             out[i] = interpolated.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
+        // If still clamped by next dialogue boundary, apply smooth 30ms fade-out
+        if (resampledLen > maxTargetSamples && outLen > 240) {
+            val fadeLen = minOf(720, outLen / 4)
+            for (k in 0 until fadeLen) {
+                val idx = outLen - 1 - k
+                val gain = k.toFloat() / fadeLen.toFloat()
+                out[idx] = (out[idx] * gain).roundToInt().toShort()
+            }
+        }
         return out
     }
 
     /**
      * Builds a single continuous WAV file whose duration matches [totalDurationMs] to the millisecond,
-     * ensuring Media3 Transformer exports the FULL video duration (never truncated to 3 seconds).
+     * containing Myanmar Voiceover audio synchronized to dialogue timestamps.
      */
     fun buildMasterVoiceoverWav(
         totalDurationMs: Long,
@@ -343,7 +365,7 @@ object AudioPipeline {
         outputWavFile: File,
         sampleRate: Int = 24000,
         backgroundAudioPcm: ShortArray? = null,
-        backgroundGain: Float = 0.10f
+        backgroundGain: Float = 0.0f
     ): Long {
         val safeDurationMs = totalDurationMs.coerceAtLeast(1000L)
         val totalSamples = ((safeDurationMs * sampleRate) / 1000L).toInt().coerceAtLeast(sampleRate)
@@ -430,18 +452,57 @@ object AudioPipeline {
         }
     }
 
+    fun probeAudioFormatAndDuration(audioFile: File): AudioProbeResult {
+        if (!audioFile.exists() || audioFile.length() < 44L) {
+            return AudioProbeResult(0, 0, 0L, 0L)
+        }
+        val bytes = audioFile.readBytes()
+        if (bytes.size >= 44 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte()
+        ) {
+            val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            var pos = 12
+            var channels = 1
+            var sampleRate = 24000
+            var bitsPerSample = 16
+            var dataSize = 0
+            while (pos + 8 <= bytes.size) {
+                val id = String(bytes, pos, 4, Charsets.US_ASCII)
+                val chunkSize = bb.getInt(pos + 4)
+                val chunkStart = pos + 8
+                if (id == "fmt " && chunkStart + 16 <= bytes.size) {
+                    channels = bb.getShort(chunkStart + 2).toInt().coerceAtLeast(1)
+                    sampleRate = bb.getInt(chunkStart + 4).coerceAtLeast(8000)
+                    bitsPerSample = bb.getShort(chunkStart + 14).toInt().coerceAtLeast(8)
+                } else if (id == "data") {
+                    dataSize = chunkSize.coerceAtMost(bytes.size - chunkStart)
+                    break
+                }
+                pos = chunkStart + chunkSize + (chunkSize % 2)
+            }
+            val bytesPerSec = sampleRate.toLong() * channels * (bitsPerSample / 8)
+            val durMs = if (bytesPerSec > 0 && dataSize > 0) (dataSize * 1000L) / bytesPerSec else 0L
+            return AudioProbeResult(sampleRate, channels, durMs, audioFile.length())
+        }
+
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(audioFile.absolutePath)
+            val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val rate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: 24000
+            AudioProbeResult(rate, 1, dur, audioFile.length())
+        } catch (_: Throwable) {
+            AudioProbeResult(0, 0, 0L, audioFile.length())
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
     fun readWavDurationMs(wavFile: File): Long {
         if (!wavFile.exists() || wavFile.length() < 44) return 0L
-        RandomAccessFile(wavFile, "r").use { raf ->
-            val header = ByteArray(44)
-            raf.readFully(header)
-            val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-            val channels = bb.getShort(22).toInt().coerceAtLeast(1)
-            val sampleRate = bb.getInt(24).coerceAtLeast(1)
-            val bits = bb.getShort(34).toInt().coerceAtLeast(8)
-            val dataBytes = (wavFile.length() - 44L).coerceAtLeast(0L)
-            val bytesPerSec = sampleRate.toLong() * channels * (bits / 8)
-            return if (bytesPerSec > 0) (dataBytes * 1000L) / bytesPerSec else 0L
-        }
+        return probeAudioFormatAndDuration(wavFile).durationMs
     }
 }

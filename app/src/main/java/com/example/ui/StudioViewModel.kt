@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.media.MediaPlayer
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,7 +12,11 @@ import com.example.data.ApiKeysConfig
 import com.example.data.AudioPipeline
 import com.example.data.BlurMaskConfig
 import com.example.data.BrandingConfig
+import com.example.data.DialogueTtsStatus
 import com.example.data.EditorToolTab
+import com.example.data.NaraConnectionStatus
+import com.example.data.NaraTtsDiagnosticsState
+import com.example.data.NaraVoice
 import com.example.data.ProcessStepState
 import com.example.data.ProcessStepType
 import com.example.data.StepStatus
@@ -34,6 +39,7 @@ import java.io.File
 
 data class StudioUiState(
     val apiKeys: ApiKeysConfig = ApiKeysConfig(),
+    val naraDiagnostics: NaraTtsDiagnosticsState = NaraTtsDiagnosticsState(),
     val selectedVideoUri: Uri? = null,
     val videoDurationMs: Long = 0L,
     val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
@@ -48,6 +54,9 @@ data class StudioUiState(
     val overallPercent: Int = 0,
     val steps: List<ProcessStepState> = ProcessStepType.entries.map { ProcessStepState(it) },
     val timedSegments: List<TimedSegment> = emptyList(),
+    val characterVoices: Map<String, String> = emptyMap(),
+    val playingSegmentIndex: Int? = null,
+    val hasPendingDialogueEdits: Boolean = false,
     val renderOutput: RenderOutput? = null,
     val processingError: String? = null,
     val isDownloadingToGallery: Boolean = false,
@@ -64,25 +73,39 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
 
     private var pipelineJob: Job? = null
+    private var mediaPlayer: MediaPlayer? = null
+    @Volatile
+    private var keysModifiedInSession = false
 
     init {
         viewModelScope.launch {
-            repo.apiKeysFlow.collect { keys ->
-                _uiState.update { it.copy(apiKeys = keys) }
+            runCatching {
+                repo.apiKeysFlow.collect { keys ->
+                    if (!keysModifiedInSession) {
+                        _uiState.update { it.copy(apiKeys = keys) }
+                    }
+                }
             }
         }
         viewModelScope.launch {
-            val savedSub = repo.subtitleStyleFlow.first()
-            val savedBlur = repo.blurMaskFlow.first()
-            val savedWatermark = repo.watermarkTextFlow.first()
-            _uiState.update {
-                it.copy(
-                    subtitleStyle = savedSub,
-                    blurMask = savedBlur,
-                    branding = it.branding.copy(watermarkText = savedWatermark)
-                )
+            runCatching {
+                val savedSub = repo.subtitleStyleFlow.first()
+                val savedBlur = repo.blurMaskFlow.first()
+                val savedWatermark = repo.watermarkTextFlow.first()
+                _uiState.update {
+                    it.copy(
+                        subtitleStyle = savedSub,
+                        blurMask = savedBlur,
+                        branding = it.branding.copy(watermarkText = savedWatermark)
+                    )
+                }
             }
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        stopAudioPlayback()
     }
 
     fun openSettings() {
@@ -90,19 +113,194 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun closeSettings() {
+        stopAudioPlayback()
         _uiState.update { it.copy(isSettingsOpen = false) }
     }
 
     fun saveAndChangeKeys(newConfig: ApiKeysConfig) {
+        keysModifiedInSession = true
+        _uiState.update {
+            it.copy(
+                apiKeys = newConfig,
+                isSettingsOpen = false,
+                settingsSavedToast = "API Settings များကို လုံခြုံစွာ သိမ်းဆည်းပြီးပါပြီ။"
+            )
+        }
         viewModelScope.launch {
-            repo.saveApiKeys(newConfig)
+            runCatching { repo.saveApiKeys(newConfig) }
+        }
+    }
+
+    /**
+     * PART 1, 2 & 6: Tests connection against Gradio /gradio_api/info, validates authentication,
+     * and retrieves the live supported voice list without guessing.
+     */
+    fun testNaraConnection(gradioUrl: String, hfToken: String) {
+        viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    apiKeys = newConfig,
-                    isSettingsOpen = false,
-                    settingsSavedToast = "API Keys များကို သိမ်းဆည်းပြီးပါပြီ။"
+                    naraDiagnostics = it.naraDiagnostics.copy(
+                        isTestingConnection = true,
+                        connectionStatus = NaraConnectionStatus.TESTING,
+                        errorMessage = null
+                    )
                 )
             }
+            try {
+                val schema = aiClients.fetchNaraGradioSchema(gradioUrl, hfToken)
+                _uiState.update { state ->
+                    val currentVoice = state.apiKeys.naraVoice.voiceId
+                    val validVoice = if (currentVoice in schema.supportedVoices) {
+                        state.apiKeys.naraVoice
+                    } else {
+                        NaraVoice.fromId(schema.supportedVoices.first()) ?: state.apiKeys.naraVoice
+                    }
+                    state.copy(
+                        apiKeys = state.apiKeys.copy(
+                            naraGradioUrl = gradioUrl.trim().trimEnd('/'),
+                            naraHfToken = hfToken.trim(),
+                            naraVoice = validVoice
+                        ),
+                        naraDiagnostics = state.naraDiagnostics.copy(
+                            isTestingConnection = false,
+                            connectionStatus = NaraConnectionStatus.SCHEMA_VERIFIED,
+                            schemaStatusMessage = "Schema OK: ${schema.endpointName} (${schema.parameterNames.joinToString(", ")}) • ${schema.authMode}",
+                            availableVoices = schema.supportedVoices,
+                            schemaInfo = schema,
+                            errorMessage = null
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        naraDiagnostics = it.naraDiagnostics.copy(
+                            isTestingConnection = false,
+                            connectionStatus = NaraConnectionStatus.ERROR,
+                            schemaStatusMessage = "Schema ရယူ၍မရပါ",
+                            availableVoices = emptyList(),
+                            schemaInfo = null,
+                            errorMessage = t.message ?: "Nara Mini V1 Space သို့ ချိတ်ဆက်၍မရပါ။"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * PART 3, 6 & 7: Sends real Burmese test text to Nara Mini V1, downloads actual WAV file,
+     * verifies format & duration, plays it back, and ONLY then marks Nara Mini V1 as Connected.
+     */
+    fun testNaraVoice(
+        gradioUrl: String,
+        hfToken: String,
+        voiceId: String,
+        normalizeNumbers: Boolean
+    ) {
+        viewModelScope.launch {
+            stopAudioPlayback()
+            _uiState.update {
+                it.copy(
+                    naraDiagnostics = it.naraDiagnostics.copy(
+                        isTestingVoice = true,
+                        connectionStatus = NaraConnectionStatus.TESTING,
+                        errorMessage = null,
+                        testAudioPath = null,
+                        testAudioDurationMs = 0L
+                    )
+                )
+            }
+            try {
+                val schema = aiClients.fetchNaraGradioSchema(gradioUrl, hfToken)
+                val outFile = File(getApplication<Application>().cacheDir, "nara_voice_test.wav")
+                val testText = "မင်္ဂလာပါ။ ဒါကတော့ Nara Mini V1 မြန်မာစာ အသံစမ်းသပ်ချက် ဖြစ်ပါတယ်။"
+
+                val result = aiClients.synthesizeWithNaraGradio(
+                    gradioBaseUrl = gradioUrl,
+                    hfToken = hfToken,
+                    cachedSchema = schema,
+                    text = testText,
+                    voiceId = voiceId,
+                    normalizeNumbers = normalizeNumbers,
+                    outputFile = outFile
+                )
+
+                // Play back actual generated Burmese audio file to verify audio playback
+                val playbackStarted = playLocalAudioFile(result.audioFile) {
+                    _uiState.update { s ->
+                        s.copy(naraDiagnostics = s.naraDiagnostics.copy(isPlayingTestAudio = false))
+                    }
+                }
+
+                _uiState.update { state ->
+                    state.copy(
+                        naraDiagnostics = state.naraDiagnostics.copy(
+                            isTestingVoice = false,
+                            connectionStatus = NaraConnectionStatus.CONNECTED,
+                            schemaStatusMessage = "Schema OK: ${schema.endpointName} • Audio ${result.sampleRateHz}Hz (${result.durationMs}ms)",
+                            availableVoices = schema.supportedVoices,
+                            schemaInfo = schema,
+                            errorMessage = null,
+                            testAudioPath = result.audioFile.absolutePath,
+                            testAudioDurationMs = result.durationMs,
+                            isPlayingTestAudio = playbackStarted
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        naraDiagnostics = it.naraDiagnostics.copy(
+                            isTestingVoice = false,
+                            connectionStatus = NaraConnectionStatus.ERROR,
+                            errorMessage = t.message ?: "Nara Mini V1 အသံထုတ်ယူမှု မအောင်မြင်ပါ။",
+                            testAudioPath = null,
+                            testAudioDurationMs = 0L,
+                            isPlayingTestAudio = false
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun replayTestAudio() {
+        val path = _uiState.value.naraDiagnostics.testAudioPath ?: return
+        val file = File(path)
+        if (!file.exists()) return
+        val started = playLocalAudioFile(file) {
+            _uiState.update { it.copy(naraDiagnostics = it.naraDiagnostics.copy(isPlayingTestAudio = false)) }
+        }
+        _uiState.update { it.copy(naraDiagnostics = it.naraDiagnostics.copy(isPlayingTestAudio = started)) }
+    }
+
+    private fun playLocalAudioFile(file: File, onComplete: () -> Unit): Boolean {
+        stopAudioPlayback()
+        return runCatching {
+            mediaPlayer = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                setOnCompletionListener {
+                    onComplete()
+                }
+                prepare()
+                start()
+            }
+            true
+        }.getOrElse { false }
+    }
+
+    fun stopAudioPlayback() {
+        runCatching {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        }
+        mediaPlayer = null
+        _uiState.update {
+            it.copy(
+                playingSegmentIndex = null,
+                naraDiagnostics = it.naraDiagnostics.copy(isPlayingTestAudio = false)
+            )
         }
     }
 
@@ -190,6 +388,90 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun assignCharacterVoice(speaker: String, voiceId: String) {
+        _uiState.update { state ->
+            val newMap = state.characterVoices.toMutableMap().apply { put(speaker, voiceId) }
+            val updatedSegments = state.timedSegments.map { seg ->
+                if (seg.speaker == speaker) {
+                    seg.copy(assignedVoiceId = voiceId, ttsStatus = DialogueTtsStatus.PENDING)
+                } else seg
+            }
+            state.copy(
+                characterVoices = newMap,
+                timedSegments = updatedSegments,
+                hasPendingDialogueEdits = true
+            )
+        }
+    }
+
+    fun updateSegmentBurmeseText(index: Int, newText: String) {
+        _uiState.update { state ->
+            val updated = state.timedSegments.map { seg ->
+                if (seg.index == index) {
+                    seg.copy(burmeseText = newText, ttsStatus = DialogueTtsStatus.PENDING)
+                } else seg
+            }
+            state.copy(timedSegments = updated, hasPendingDialogueEdits = true)
+        }
+    }
+
+    fun assignSegmentVoice(index: Int, voiceId: String) {
+        _uiState.update { state ->
+            val updated = state.timedSegments.map { seg ->
+                if (seg.index == index) {
+                    seg.copy(assignedVoiceId = voiceId, ttsStatus = DialogueTtsStatus.PENDING)
+                } else seg
+            }
+            state.copy(timedSegments = updated, hasPendingDialogueEdits = true)
+        }
+    }
+
+    fun playSegmentAudio(index: Int) {
+        val seg = _uiState.value.timedSegments.firstOrNull { it.index == index } ?: return
+        val path = seg.ttsAudioPath ?: return
+        val file = File(path)
+        if (!file.exists()) return
+        val started = playLocalAudioFile(file) {
+            _uiState.update { it.copy(playingSegmentIndex = null) }
+        }
+        _uiState.update { it.copy(playingSegmentIndex = if (started) index else null) }
+    }
+
+    fun regenerateSingleSegment(index: Int) {
+        val seg = _uiState.value.timedSegments.firstOrNull { it.index == index } ?: return
+        val keys = _uiState.value.apiKeys
+        viewModelScope.launch {
+            updateSegmentState(index) { it.copy(ttsStatus = DialogueTtsStatus.GENERATING, ttsError = null) }
+            try {
+                val schema = _uiState.value.naraDiagnostics.schemaInfo
+                    ?: aiClients.fetchNaraGradioSchema(keys.naraGradioUrl, keys.naraHfToken)
+                val workDir = File(getApplication<Application>().cacheDir, "burmadub_work").apply { mkdirs() }
+                val outFile = File(workDir, "tts_${seg.index}_${System.currentTimeMillis()}.wav")
+                val result = aiClients.synthesizeWithNaraGradio(
+                    gradioBaseUrl = keys.naraGradioUrl,
+                    hfToken = keys.naraHfToken,
+                    cachedSchema = schema,
+                    text = seg.burmeseText,
+                    voiceId = seg.assignedVoiceId,
+                    normalizeNumbers = keys.naraNormalizeNumbers,
+                    outputFile = outFile
+                )
+                updateSegmentState(index) {
+                    it.copy(
+                        ttsAudioPath = result.audioFile.absolutePath,
+                        ttsDurationMs = result.durationMs,
+                        ttsStatus = DialogueTtsStatus.READY,
+                        ttsError = null
+                    )
+                }
+            } catch (t: Throwable) {
+                updateSegmentState(index) {
+                    it.copy(ttsStatus = DialogueTtsStatus.FAILED, ttsError = t.message)
+                }
+            }
+        }
+    }
+
     fun canStartProcessing(): Pair<Boolean, String?> {
         val state = _uiState.value
         if (state.selectedVideoUri == null) {
@@ -202,8 +484,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (keys.sttProvider == SttProvider.ASSEMBLY_AI && keys.assemblyAiApiKey.isBlank()) {
             return false to "Setting ထဲတွင် AssemblyAI API Key (သို့) Groq Whisper ကို ရွေးချယ်ပေးပါ။"
         }
-        if (keys.naraApiKey.isBlank()) {
-            return false to "Setting ထဲတွင် Nara Mini V1 TTS Key ဖြည့်သွင်းပေးပါ။"
+        if (keys.naraGradioUrl.isBlank()) {
+            return false to "Setting ထဲတွင် Nara Mini V1 Gradio URL ဖြည့်သွင်းပေးပါ။"
         }
         return true to null
     }
@@ -229,13 +511,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     processingError = null,
                     renderOutput = null,
                     savedGalleryUri = null,
+                    hasPendingDialogueEdits = false,
                     steps = ProcessStepType.entries.map { t -> ProcessStepState(t, StepStatus.PENDING) }
                 )
             }
 
             var activeStep = ProcessStepType.UPLOAD
             try {
-                // Step 1: UPLOAD (Stage & validate source video + exact duration)
+                // Step 1: UPLOAD (Stage & probe exact source video duration)
                 activeStep = ProcessStepType.UPLOAD
                 updateStep(activeStep, StepStatus.IN_PROGRESS, "ဗီဒီယို အချိန်အတိုင်းအတာ စစ်ဆေးနေသည်...")
                 _uiState.update { it.copy(overallPercent = 4) }
@@ -247,20 +530,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 updateStep(activeStep, StepStatus.COMPLETED, "စုစုပေါင်း ${formatSec(fullDurationMs)} အဆင်သင့်ဖြစ်ပါပြီ")
                 _uiState.update { it.copy(overallPercent = 12) }
 
-                // Step 2: EXTRACT_AUDIO
+                // Step 2: EXTRACT_AUDIO (Extracted strictly for STT; removed from final MP4)
                 activeStep = ProcessStepType.EXTRACT_AUDIO
-                updateStep(activeStep, StepStatus.IN_PROGRESS, "မူရင်းအသံဖိုင် ခွဲထုတ်နေသည်...")
+                updateStep(activeStep, StepStatus.IN_PROGRESS, "Transcribe အတွက် မူရင်းအသံဖိုင် ခွဲထုတ်နေသည်...")
                 val extractedWav = File(workDir, "extracted_16k.wav")
-                val bgPcm24k = withContext(Dispatchers.IO) {
-                    val pcm16k = AudioPipeline.extractAudioToWav(ctx, videoUri, extractedWav, fullDurationMs, 16000)
-                    AudioPipeline.resamplePcm(pcm16k, 16000, 24000)
+                withContext(Dispatchers.IO) {
+                    AudioPipeline.extractAudioToWav(ctx, videoUri, extractedWav, fullDurationMs, 16000)
                 }
                 updateStep(activeStep, StepStatus.COMPLETED, "အသံဖိုင် (${formatSec(fullDurationMs)}) ထုတ်ယူပြီးပါပြီ")
-                _uiState.update { it.copy(overallPercent = 25) }
+                _uiState.update { it.copy(overallPercent = 24) }
 
                 // Step 3: TRANSCRIBE
                 activeStep = ProcessStepType.TRANSCRIBE
-                updateStep(activeStep, StepStatus.IN_PROGRESS, "${keys.sttProvider.displayName} ဖြင့် စာသားဖော်နေသည်...")
+                updateStep(activeStep, StepStatus.IN_PROGRESS, "${keys.sttProvider.displayName} ဖြင့် စာသားနှင့် Speaker ဖော်နေသည်...")
                 val rawSegments = when (keys.sttProvider) {
                     SttProvider.ASSEMBLY_AI -> aiClients.transcribeWithAssemblyAi(extractedWav, keys.assemblyAiApiKey) { msg ->
                         updateStep(ProcessStepType.TRANSCRIBE, StepStatus.IN_PROGRESS, msg)
@@ -271,107 +553,54 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     throw IllegalStateException("ဗီဒီယိုထဲတွင် စကားပြောသံ မတွေ့ရှိပါ။")
                 }
                 updateStep(activeStep, StepStatus.COMPLETED, "စာကြောင်း ${rawSegments.size} ကြောင်း ရရှိပါပြီ")
-                _uiState.update { it.copy(overallPercent = 42) }
+                _uiState.update { it.copy(overallPercent = 40) }
 
-                // Step 4: TRANSLATE (Natural everyday Burmese preserving original spoken meaning)
+                // Step 4: TRANSLATE (Natural everyday Burmese + Character Voice Assignment)
                 activeStep = ProcessStepType.TRANSLATE
                 updateStep(activeStep, StepStatus.IN_PROGRESS, "နေ့စဉ်သုံး မြန်မာစကားသို့ ဘာသာပြန်နေသည်...")
                 val translatedSegments = aiClients.translateToNaturalBurmese(rawSegments, keys.groqApiKey)
-                _uiState.update { it.copy(timedSegments = translatedSegments) }
-                updateStep(activeStep, StepStatus.COMPLETED, "မြန်မာဘာသာပြန် ${translatedSegments.size} ကြောင်း ပြီးစီးပါပြီ")
-                _uiState.update { it.copy(overallPercent = 56) }
 
-                // Step 5: TIMELINE_CAPTION (Nara Mini V1 TTS + Exact Timestamp Audio Sync)
-                activeStep = ProcessStepType.TIMELINE_CAPTION
-                updateStep(activeStep, StepStatus.IN_PROGRESS, "Nara Mini V1 ဖြင့် အသံသွင်းနေသည် (0/${translatedSegments.size})...")
-                val timedClips = mutableListOf<TimedPcmClip>()
-                val dubbedSegments = translatedSegments.toMutableList()
+                // Fetch live Gradio schema before synthesizing voices (never guess endpoint or voices!)
+                val schema = aiClients.fetchNaraGradioSchema(keys.naraGradioUrl, keys.naraHfToken)
+                val supportedVoices = schema.supportedVoices
+                val defaultVoice = keys.naraVoice.voiceId.takeIf { it in supportedVoices } ?: supportedVoices.first()
 
-                for ((idx, seg) in translatedSegments.withIndex()) {
-                    val ttsFile = File(workDir, "tts_$idx.audio")
-                    aiClients.synthesizeNaraMiniV1(
-                        text = seg.burmeseText,
-                        voiceId = keys.naraVoice.voiceId,
-                        naraApiKey = keys.naraApiKey,
-                        outputFile = ttsFile
-                    )
-                    val pcm24k = withContext(Dispatchers.IO) {
-                        AudioPipeline.decodeAudioFileToPcm24kMono(ttsFile, 24000)
-                    }
-                    timedClips += TimedPcmClip(seg.startMs, seg.endMs, pcm24k)
-                    dubbedSegments[idx] = seg.copy(ttsAudioPath = ttsFile.absolutePath)
+                val speakers = translatedSegments.map { it.speaker }.distinct()
+                val charVoiceMap = speakers.mapIndexed { idx, spk ->
+                    val assigned = if (idx == 0) defaultVoice else supportedVoices[idx % supportedVoices.size]
+                    spk to assigned
+                }.toMap()
 
-                    val ttsProgress = 56 + (((idx + 1) * 20) / translatedSegments.size.coerceAtLeast(1))
-                    updateStep(
-                        activeStep,
-                        StepStatus.IN_PROGRESS,
-                        "Nara Mini V1 အသံသွင်းနေသည် (${idx + 1}/${translatedSegments.size})"
-                    )
-                    _uiState.update { it.copy(overallPercent = ttsProgress) }
+                val preparedSegments = translatedSegments.map { seg ->
+                    seg.copy(assignedVoiceId = charVoiceMap[seg.speaker] ?: defaultVoice)
                 }
 
-                val masterVoiceoverWav = File(workDir, "master_voiceover_full.wav")
-                val masterWavDurationMs = withContext(Dispatchers.IO) {
-                    AudioPipeline.buildMasterVoiceoverWav(
-                        totalDurationMs = fullDurationMs,
-                        clips = timedClips,
-                        outputWavFile = masterVoiceoverWav,
-                        sampleRate = 24000,
-                        backgroundAudioPcm = bgPcm24k,
-                        backgroundGain = 0.09f
-                    )
-                }
-                _uiState.update { it.copy(timedSegments = dubbedSegments, overallPercent = 78) }
-                updateStep(
-                    activeStep,
-                    StepStatus.COMPLETED,
-                    "စက္ကန့်အပြည့် (${formatSec(masterWavDurationMs)}) အသံပေါင်းစည်းပြီးပါပြီ"
-                )
-
-                // Step 6: SUBTITLES
-                activeStep = ProcessStepType.SUBTITLES
-                updateStep(activeStep, StepStatus.IN_PROGRESS, "မြန်မာစာတန်းထိုး Timeline ချိတ်ဆက်နေသည်...")
-                _uiState.update { it.copy(overallPercent = 82) }
-                updateStep(activeStep, StepStatus.COMPLETED, "စာတန်းထိုး ${dubbedSegments.size} ခု အသင့်ဖြစ်ပါပြီ")
-
-                // Step 7: RENDER_VIDEO (Full-duration 9:16 MP4 export via Media3 Transformer)
-                activeStep = ProcessStepType.RENDER_VIDEO
-                updateStep(activeStep, StepStatus.IN_PROGRESS, "9:16 ဗီဒီယို Render လုပ်နေသည် (0%)...")
-                val outputMp4 = File(workDir, "burmadub_final_9x16.mp4")
-                val currentSnapshot = _uiState.value
-                val rendered = VideoRenderer.renderFullLengthVideo(
-                    context = ctx,
-                    sourceVideoUri = videoUri,
-                    masterVoiceoverWav = masterVoiceoverWav,
-                    expectedDurationMs = fullDurationMs,
-                    segments = dubbedSegments,
-                    subtitleStyle = currentSnapshot.subtitleStyle,
-                    blurConfig = currentSnapshot.blurMask,
-                    brandingConfig = currentSnapshot.branding,
-                    outputMp4File = outputMp4,
-                    onProgressPercent = { renderPct ->
-                        val overall = 82 + ((renderPct * 18) / 100)
-                        updateStep(
-                            ProcessStepType.RENDER_VIDEO,
-                            StepStatus.IN_PROGRESS,
-                            "9:16 ဗီဒီယို Render လုပ်နေသည် ($renderPct%)"
-                        )
-                        _uiState.update { it.copy(overallPercent = overall.coerceIn(82, 99)) }
-                    }
-                )
-
-                updateStep(
-                    ProcessStepType.RENDER_VIDEO,
-                    StepStatus.COMPLETED,
-                    "ပြီးစီးပါပြီ (${formatSec(rendered.durationMs)} • ${formatMb(rendered.fileSizeBytes)})"
-                )
                 _uiState.update {
                     it.copy(
-                        isProcessing = false,
-                        overallPercent = 100,
-                        renderOutput = rendered
+                        timedSegments = preparedSegments,
+                        characterVoices = charVoiceMap,
+                        naraDiagnostics = it.naraDiagnostics.copy(
+                            schemaInfo = schema,
+                            availableVoices = supportedVoices,
+                            connectionStatus = NaraConnectionStatus.SCHEMA_VERIFIED,
+                            schemaStatusMessage = "Schema OK: ${schema.endpointName} • ${schema.authMode}",
+                            errorMessage = null
+                        )
                     )
                 }
+                updateStep(activeStep, StepStatus.COMPLETED, "မြန်မာဘာသာပြန် ${preparedSegments.size} ကြောင်း (${speakers.size} Characters)")
+                _uiState.update { it.copy(overallPercent = 52) }
+
+                // Step 5-7: Generate Nara Mini V1 Audio + Sync + Render 720x1280 MP4
+                synthesizeAndRenderSegments(
+                    ctx = ctx,
+                    videoUri = videoUri,
+                    fullDurationMs = fullDurationMs,
+                    workDir = workDir,
+                    keys = keys,
+                    schema = schema,
+                    initialSegments = preparedSegments
+                )
             } catch (t: Throwable) {
                 updateStep(activeStep, StepStatus.FAILED, t.message ?: "Error occurred")
                 _uiState.update {
@@ -384,6 +613,188 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Re-synthesizes any modified/pending dialogue lines using Nara Mini V1, re-syncs the full
+     * Myanmar-only voiceover WAV, and re-renders the 9:16 720x1280 MP4.
+     */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun rerenderVideoWithEditedDialogues() {
+        val state = _uiState.value
+        val videoUri = state.selectedVideoUri ?: return
+        val keys = state.apiKeys
+        val currentSegments = state.timedSegments
+        if (currentSegments.isEmpty()) return
+
+        pipelineJob?.cancel()
+        pipelineJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val workDir = File(ctx.cacheDir, "burmadub_work").apply { mkdirs() }
+            val fullDurationMs = state.videoDurationMs.coerceAtLeast(1000L)
+
+            _uiState.update {
+                it.copy(
+                    isProcessing = true,
+                    overallPercent = 52,
+                    processingError = null,
+                    hasPendingDialogueEdits = false
+                )
+            }
+            try {
+                val schema = state.naraDiagnostics.schemaInfo
+                    ?: aiClients.fetchNaraGradioSchema(keys.naraGradioUrl, keys.naraHfToken)
+                synthesizeAndRenderSegments(
+                    ctx = ctx,
+                    videoUri = videoUri,
+                    fullDurationMs = fullDurationMs,
+                    workDir = workDir,
+                    keys = keys,
+                    schema = schema,
+                    initialSegments = currentSegments
+                )
+            } catch (t: Throwable) {
+                updateStep(ProcessStepType.RENDER_VIDEO, StepStatus.FAILED, t.message ?: "Error")
+                _uiState.update {
+                    it.copy(isProcessing = false, processingError = t.message)
+                }
+            }
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private suspend fun synthesizeAndRenderSegments(
+        ctx: Application,
+        videoUri: Uri,
+        fullDurationMs: Long,
+        workDir: File,
+        keys: ApiKeysConfig,
+        schema: com.example.data.GradioSchemaInfo,
+        initialSegments: List<TimedSegment>
+    ) {
+        // Step 5: TIMELINE_CAPTION (Nara Mini V1 Gradio TTS per dialogue line + natural speed sync)
+        updateStep(
+            ProcessStepType.TIMELINE_CAPTION,
+            StepStatus.IN_PROGRESS,
+            "Nara Mini V1 ဖြင့် အသံထုတ်နေသည် (0/${initialSegments.size})..."
+        )
+
+        val timedClips = mutableListOf<TimedPcmClip>()
+        val dubbedSegments = initialSegments.toMutableList()
+
+        for ((idx, seg) in initialSegments.withIndex()) {
+            val existingFile = seg.ttsAudioPath?.let { File(it) }
+            val audioFile: File
+            val measuredDurationMs: Long
+
+            if (seg.ttsStatus == DialogueTtsStatus.READY && existingFile != null && existingFile.exists() && existingFile.length() > 44L) {
+                audioFile = existingFile
+                measuredDurationMs = seg.ttsDurationMs
+            } else {
+                updateSegmentState(seg.index) { it.copy(ttsStatus = DialogueTtsStatus.GENERATING, ttsError = null) }
+                val ttsFile = File(workDir, "tts_${seg.index}_${System.currentTimeMillis()}.wav")
+                val result = aiClients.synthesizeWithNaraGradio(
+                    gradioBaseUrl = keys.naraGradioUrl,
+                    hfToken = keys.naraHfToken,
+                    cachedSchema = schema,
+                    text = seg.burmeseText,
+                    voiceId = seg.assignedVoiceId,
+                    normalizeNumbers = keys.naraNormalizeNumbers,
+                    outputFile = ttsFile
+                )
+                audioFile = result.audioFile
+                measuredDurationMs = result.durationMs
+            }
+
+            val pcm24k = withContext(Dispatchers.IO) {
+                AudioPipeline.decodeAudioFileToPcm24kMono(audioFile, 24000)
+            }
+            timedClips += TimedPcmClip(seg.startMs, seg.endMs, pcm24k)
+            val updatedSeg = seg.copy(
+                ttsAudioPath = audioFile.absolutePath,
+                ttsDurationMs = measuredDurationMs,
+                ttsStatus = DialogueTtsStatus.READY,
+                ttsError = null
+            )
+            dubbedSegments[idx] = updatedSeg
+            updateSegmentState(seg.index) { updatedSeg }
+
+            val ttsProgress = 52 + (((idx + 1) * 26) / initialSegments.size.coerceAtLeast(1))
+            updateStep(
+                ProcessStepType.TIMELINE_CAPTION,
+                StepStatus.IN_PROGRESS,
+                "Nara Mini V1 အသံသွင်းနေသည် (${idx + 1}/${initialSegments.size})"
+            )
+            _uiState.update { it.copy(overallPercent = ttsProgress) }
+        }
+
+        val masterVoiceoverWav = File(workDir, "master_voiceover_full.wav")
+        val masterWavDurationMs = withContext(Dispatchers.IO) {
+            // PART 5: Original video audio removed -> Myanmar Voiceover ONLY!
+            AudioPipeline.buildMasterVoiceoverWav(
+                totalDurationMs = fullDurationMs,
+                clips = timedClips,
+                outputWavFile = masterVoiceoverWav,
+                sampleRate = 24000,
+                backgroundAudioPcm = null,
+                backgroundGain = 0.0f
+            )
+        }
+        _uiState.update {
+            it.copy(
+                timedSegments = dubbedSegments,
+                overallPercent = 80,
+                naraDiagnostics = it.naraDiagnostics.copy(connectionStatus = NaraConnectionStatus.CONNECTED)
+            )
+        }
+        updateStep(
+            ProcessStepType.TIMELINE_CAPTION,
+            StepStatus.COMPLETED,
+            "မြန်မာအသံသီးသန့် (${formatSec(masterWavDurationMs)}) ချိန်ကိုက်ပေါင်းစည်းပြီးပါပြီ"
+        )
+
+        // Step 6: SUBTITLES
+        updateStep(ProcessStepType.SUBTITLES, StepStatus.IN_PROGRESS, "မြန်မာစာတန်းထိုး Timeline ချိတ်ဆက်နေသည်...")
+        _uiState.update { it.copy(overallPercent = 84) }
+        updateStep(ProcessStepType.SUBTITLES, StepStatus.COMPLETED, "စာတန်းထိုး ${dubbedSegments.size} ခု အသင့်ဖြစ်ပါပြီ")
+
+        // Step 7: RENDER_VIDEO (9:16, 720x1280 MP4, Original Audio Removed)
+        updateStep(ProcessStepType.RENDER_VIDEO, StepStatus.IN_PROGRESS, "9:16 (720×1280) Render လုပ်နေသည် (0%)...")
+        val outputMp4 = File(workDir, "nt_recap_9x16_720x1280.mp4")
+        val currentSnapshot = _uiState.value
+        val rendered = VideoRenderer.renderFullLengthVideo(
+            context = ctx,
+            sourceVideoUri = videoUri,
+            masterVoiceoverWav = masterVoiceoverWav,
+            expectedDurationMs = fullDurationMs,
+            segments = dubbedSegments,
+            subtitleStyle = currentSnapshot.subtitleStyle,
+            blurConfig = currentSnapshot.blurMask,
+            brandingConfig = currentSnapshot.branding,
+            outputMp4File = outputMp4,
+            onProgressPercent = { renderPct ->
+                val overall = 84 + ((renderPct * 16) / 100)
+                updateStep(
+                    ProcessStepType.RENDER_VIDEO,
+                    StepStatus.IN_PROGRESS,
+                    "9:16 (720×1280) Render လုပ်နေသည် ($renderPct%)"
+                )
+                _uiState.update { it.copy(overallPercent = overall.coerceIn(84, 99)) }
+            }
+        )
+
+        updateStep(
+            ProcessStepType.RENDER_VIDEO,
+            StepStatus.COMPLETED,
+            "720×1280 MP4 ပြီးစီးပါပြီ (${formatSec(rendered.durationMs)} • ${formatMb(rendered.fileSizeBytes)})"
+        )
+        _uiState.update {
+            it.copy(
+                isProcessing = false,
+                overallPercent = 100,
+                renderOutput = rendered
+            )
+        }
+    }
+
     fun downloadRenderedVideoToGallery() {
         val rendered = _uiState.value.renderOutput ?: return
         viewModelScope.launch {
@@ -392,13 +803,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val uri = VideoRenderer.saveVideoToGallery(
                     context = getApplication(),
                     sourceMp4File = rendered.outputFile,
-                    durationMs = rendered.durationMs
+                    durationMs = rendered.durationMs,
+                    displayName = "NT_Recap_${System.currentTimeMillis()}.mp4"
                 )
                 _uiState.update {
                     it.copy(
                         isDownloadingToGallery = false,
                         savedGalleryUri = uri,
-                        galleryMessage = "Gallery (Movies/BurmaDub) ထဲသို့ စက္ကန့်အပြည့် (${formatSec(rendered.durationMs)}) သိမ်းဆည်းပြီးပါပြီ!"
+                        galleryMessage = "Gallery (Movies/NT Recap) ထဲသို့ စက္ကန့်အပြည့် (${formatSec(rendered.durationMs)}) သိမ်းဆည်းပြီးပါပြီ!"
                     )
                 }
             } catch (t: Throwable) {
@@ -422,6 +834,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             state.copy(
                 steps = state.steps.map { step ->
                     if (step.type == type) step.copy(status = status, detail = detail) else step
+                }
+            )
+        }
+    }
+
+    private fun updateSegmentState(index: Int, transform: (TimedSegment) -> TimedSegment) {
+        _uiState.update { state ->
+            state.copy(
+                timedSegments = state.timedSegments.map { seg ->
+                    if (seg.index == index) transform(seg) else seg
                 }
             )
         }

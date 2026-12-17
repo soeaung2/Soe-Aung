@@ -29,18 +29,23 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,8 +70,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.example.data.DialogueTtsStatus
+import com.example.data.NaraVoice
 import com.example.data.ProcessStepState
 import com.example.data.StepStatus
+import com.example.data.TimedSegment
 import com.example.ui.StudioUiState
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.EmeraldSuccess
@@ -79,7 +87,14 @@ fun ProcessingScreen(
     onBackClick: () -> Unit,
     onRetryClick: () -> Unit,
     onOpenSettingsClick: () -> Unit,
-    onDownloadVideoClick: () -> Unit
+    onDownloadVideoClick: () -> Unit,
+    onAssignCharacterVoice: (speaker: String, voiceId: String) -> Unit = { _, _ -> },
+    onUpdateSegmentText: (index: Int, newText: String) -> Unit = { _, _ -> },
+    onAssignSegmentVoice: (index: Int, voiceId: String) -> Unit = { _, _ -> },
+    onRegenerateSegment: (index: Int) -> Unit = {},
+    onPlaySegmentAudio: (index: Int) -> Unit = {},
+    onStopAudio: () -> Unit = {},
+    onRerenderEditedVideo: () -> Unit = {}
 ) {
     BackHandler {
         onBackClick()
@@ -203,9 +218,9 @@ fun ProcessingScreen(
                         ) {
                             Text(
                                 text = when {
-                                    uiState.renderOutput != null -> "Render ပြီးစီးပါပြီ"
+                                    uiState.renderOutput != null -> "Render ပြီးစီးပါပြီ (720×1280 MP4)"
                                     uiState.processingError != null -> "လုပ်ငန်းစဉ် ရပ်တန့်နေပါသည်"
-                                    else -> "ဗီဒီယို အသံသွင်း & Render လုပ်နေသည်"
+                                    else -> "Nara Mini V1 ဖြင့် အသံသွင်း & Render လုပ်နေသည်"
                                 },
                                 style = MaterialTheme.typography.titleMedium
                             )
@@ -232,9 +247,30 @@ fun ProcessingScreen(
                     }
                 }
 
-                // 7 Pipeline Step Cards (Upload -> Extract Audio -> Transcribe -> Translate -> Timeline & Caption -> Subtitles -> Render Video)
+                // 7 Pipeline Step Cards
                 uiState.steps.forEach { step ->
                     StepStatusCard(step = step)
+                }
+
+                // PART 4: Character Voice Assignment & Dialogue Editor Card
+                if (uiState.timedSegments.isNotEmpty()) {
+                    DialogueVoiceEditorSection(
+                        segments = uiState.timedSegments,
+                        characterVoices = uiState.characterVoices,
+                        availableVoiceIds = uiState.naraDiagnostics.availableVoices.ifEmpty {
+                            NaraVoice.entries.map { it.voiceId }
+                        },
+                        playingSegmentIndex = uiState.playingSegmentIndex,
+                        isProcessing = uiState.isProcessing,
+                        hasPendingEdits = uiState.hasPendingDialogueEdits,
+                        onAssignCharacterVoice = onAssignCharacterVoice,
+                        onUpdateSegmentText = onUpdateSegmentText,
+                        onAssignSegmentVoice = onAssignSegmentVoice,
+                        onRegenerateSegment = onRegenerateSegment,
+                        onPlaySegmentAudio = onPlaySegmentAudio,
+                        onStopAudio = onStopAudio,
+                        onRerenderEditedVideo = onRerenderEditedVideo
+                    )
                 }
 
                 // Error Banner with Retry / Settings
@@ -301,7 +337,7 @@ fun ProcessingScreen(
                     }
                 }
 
-                // Completed Full-Length 9:16 Video Result Player
+                // Completed Full-Length 9:16 (720x1280) Video Result Player
                 uiState.renderOutput?.let { output ->
                     RenderedResultPlayerCard(
                         fileUri = Uri.fromFile(output.outputFile),
@@ -311,6 +347,188 @@ fun ProcessingScreen(
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun DialogueVoiceEditorSection(
+    segments: List<TimedSegment>,
+    characterVoices: Map<String, String>,
+    availableVoiceIds: List<String>,
+    playingSegmentIndex: Int?,
+    isProcessing: Boolean,
+    hasPendingEdits: Boolean,
+    onAssignCharacterVoice: (String, String) -> Unit,
+    onUpdateSegmentText: (Int, String) -> Unit,
+    onAssignSegmentVoice: (Int, String) -> Unit,
+    onRegenerateSegment: (Int) -> Unit,
+    onPlaySegmentAudio: (Int) -> Unit,
+    onStopAudio: () -> Unit,
+    onRerenderEditedVideo: () -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("dialogue_voice_editor_section")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Column {
+                    Text("Character Dialogue Editor (Nara Mini V1)", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Character တစ်ဦးချင်းစီအတွက် Voice ရွေးပြီး စာသားပြင်ဆင်နိုင်ပါသည်",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Character Voice Assignment
+            val speakers = segments.map { it.speaker }.distinct()
+            speakers.forEach { speaker ->
+                val currentVoice = characterVoices[speaker] ?: availableVoiceIds.firstOrNull() ?: "shoon"
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "$speaker Voice:",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        availableVoiceIds.forEach { voiceId ->
+                            FilterChip(
+                                selected = currentVoice == voiceId,
+                                enabled = !isProcessing,
+                                onClick = { onAssignCharacterVoice(speaker, voiceId) },
+                                label = { Text(voiceId, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("char_voice_${speaker}_$voiceId")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Dialogue Lines
+            segments.forEach { seg ->
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${seg.speaker} • ${formatWindow(seg.startMs, seg.endMs)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = buildString {
+                                    append(seg.ttsStatus.label)
+                                    if (seg.ttsDurationMs > 0L) {
+                                        append(" (${String.format("%.1fs", seg.ttsDurationMs / 1000.0)})")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when (seg.ttsStatus) {
+                                    DialogueTtsStatus.READY -> EmeraldSuccess
+                                    DialogueTtsStatus.FAILED -> CoralError
+                                    DialogueTtsStatus.GENERATING -> MaterialTheme.colorScheme.primary
+                                    DialogueTtsStatus.PENDING -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.testTag("dialogue_status_${seg.index}")
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = seg.burmeseText,
+                            onValueChange = { onUpdateSegmentText(seg.index, it) },
+                            label = { Text("Myanmar Translation") },
+                            enabled = !isProcessing,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dialogue_text_${seg.index}")
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                availableVoiceIds.take(4).forEach { vId ->
+                                    FilterChip(
+                                        selected = seg.assignedVoiceId == vId,
+                                        enabled = !isProcessing,
+                                        onClick = { onAssignSegmentVoice(seg.index, vId) },
+                                        label = { Text(vId, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (seg.ttsAudioPath != null) {
+                                    val isPlaying = playingSegmentIndex == seg.index
+                                    IconButton(
+                                        onClick = {
+                                            if (isPlaying) onStopAudio() else onPlaySegmentAudio(seg.index)
+                                        },
+                                        modifier = Modifier.testTag("dialogue_play_${seg.index}")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                            contentDescription = if (isPlaying) "Stop" else "Play Dialogue"
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onRegenerateSegment(seg.index) },
+                                    enabled = !isProcessing && seg.ttsStatus != DialogueTtsStatus.GENERATING,
+                                    modifier = Modifier.testTag("dialogue_regen_${seg.index}")
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "Regenerate Voice")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (hasPendingEdits && !isProcessing) {
+                Button(
+                    onClick = onRerenderEditedVideo,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rerender_edited_video_button")
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("ပြင်ဆင်ထားသော Dialogue များဖြင့် 720×1280 MP4 ပြန်ထုတ်ရန်")
+                }
             }
         }
     }
@@ -434,7 +652,7 @@ private fun RenderedResultPlayerCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Final 9:16 Video", style = MaterialTheme.typography.titleMedium)
+                Text("Final 9:16 (720×1280) Video", style = MaterialTheme.typography.titleMedium)
                 Text(
                     text = "${formatFullSec(durationMs)} • ${String.format("%.1f MB", fileSizeBytes / (1024.0 * 1024.0))}",
                     style = MaterialTheme.typography.labelMedium,
@@ -461,6 +679,10 @@ private fun RenderedResultPlayerCard(
             }
         }
     }
+}
+
+private fun formatWindow(startMs: Long, endMs: Long): String {
+    return String.format("%.1fs–%.1fs", startMs / 1000.0, endMs / 1000.0)
 }
 
 private fun formatFullSec(ms: Long): String {

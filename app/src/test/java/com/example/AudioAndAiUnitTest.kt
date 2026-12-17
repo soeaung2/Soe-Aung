@@ -23,7 +23,7 @@ class AudioAndAiUnitTest {
 
         // Simulate two timed Burmese TTS clips inside a 28.4s video
         val clip1Pcm = ShortArray(sampleRate * 2) { 1200 } // 2s clip at 1.0s..3.0s
-        val clip2Pcm = ShortArray(sampleRate * 4) { 2400 } // 4s clip at 20.0s..23.0s (compressed to fit slot)
+        val clip2Pcm = ShortArray(sampleRate * 4) { 2400 } // 4s clip at 20.0s..23.0s
 
         val outWav = File(tempFolder.root, "master_full.wav")
         val builtDurationMs = AudioPipeline.buildMasterVoiceoverWav(
@@ -33,21 +33,45 @@ class AudioAndAiUnitTest {
                 TimedPcmClip(startMs = 20_000L, endMs = 23_000L, pcmSamples = clip2Pcm)
             ),
             outputWavFile = outWav,
-            sampleRate = sampleRate
+            sampleRate = sampleRate,
+            backgroundAudioPcm = null,
+            backgroundGain = 0.0f
         )
 
-        val probedWavDurationMs = AudioPipeline.readWavDurationMs(outWav)
+        val probed = AudioPipeline.probeAudioFormatAndDuration(outWav)
         assertTrue("WAV file must exist", outWav.exists())
         assertTrue("Built duration must match full 28.4s video, not 3s", abs(builtDurationMs - fullVideoDurationMs) <= 10L)
-        assertTrue("WAV header duration must match full 28.4s video", abs(probedWavDurationMs - fullVideoDurationMs) <= 10L)
+        assertTrue("WAV header duration must match full 28.4s video", abs(probed.durationMs - fullVideoDurationMs) <= 10L)
+        assertEquals(24000, probed.sampleRateHz)
+        assertEquals(1, probed.channels)
 
-        // Verify audio energy actually sits at 1s and 20s timestamps and silent gaps remain quiet
+        // Verify original background audio is removed (silent gaps are strictly 0) and dubbed voiceover sits at exact timestamps
         val decoded = AudioPipeline.decodeAudioFileToPcm24kMono(outWav, sampleRate)
         assertEquals((fullVideoDurationMs * sampleRate / 1000L).toInt(), decoded.size)
-        assertEquals(0, decoded[100].toInt()) // 0.004s silent before clip 1
+        assertEquals(0, decoded[100].toInt()) // silent before clip 1 (original audio removed)
         assertTrue("Clip 1 audio present at 1.5s", abs(decoded[(1.5 * sampleRate).toInt()].toInt()) > 500)
-        assertEquals(0, decoded[(10.0 * sampleRate).toInt()].toInt()) // 10s silent gap
+        assertEquals(0, decoded[(10.0 * sampleRate).toInt()].toInt()) // 10s silent gap (no original background leak)
         assertTrue("Clip 2 audio present at 21s", abs(decoded[(21.0 * sampleRate).toInt()].toInt()) > 1000)
+    }
+
+    @Test
+    fun `fitPcmToSlot caps compression at natural speaking speed and never chipmunks`() {
+        assertEquals(1.28, AudioPipeline.MAX_NATURAL_SPEED, 0.001)
+        val input2Sec = ShortArray(48_000) { i -> ((i % 100) * 80).toShort() }
+        // Target 1.0s (required ratio 2.0x > 1.28x): applied ratio is capped at 1.28x + clamped smoothly to 24_000 samples
+        val fitted = AudioPipeline.fitPcmToSlot(input2Sec, 24_000)
+        assertEquals(24_000, fitted.size)
+        // Target 1.67s (40_000 samples, required ratio 1.2x <= 1.28x): fits cleanly at 1.2x natural speed
+        val fittedNatural = AudioPipeline.fitPcmToSlot(input2Sec, 40_000)
+        assertEquals(40_000, fittedNatural.size)
+    }
+
+    @Test
+    fun `probeAudioFormatAndDuration rejects corrupt or tiny files`() {
+        val corruptFile = File(tempFolder.root, "corrupt.wav").apply { writeBytes(ByteArray(16)) }
+        val result = AudioPipeline.probeAudioFormatAndDuration(corruptFile)
+        assertEquals(0L, result.durationMs)
+        assertEquals(0, result.sampleRateHz)
     }
 
     @Test

@@ -11,17 +11,284 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 
+data class NaraSynthesisResult(
+    val audioFile: File,
+    val durationMs: Long,
+    val sampleRateHz: Int,
+    val fileSizeBytes: Long
+)
+
 class AiServiceClients(
+    // Intentionally NO HTTP header/body logger so HF Tokens and API Keys are never logged.
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 ) {
+
+    /**
+     * PART 1 & 2: Fetches live Gradio API Schema from GET {baseUrl}/gradio_api/info.
+     * Supports both Public Spaces and Private Spaces (via Authorization: Bearer <HF_TOKEN>).
+     * Never guesses endpoints or parameters; throws real Connection/Auth errors on failure.
+     */
+    suspend fun fetchNaraGradioSchema(
+        gradioBaseUrl: String,
+        hfToken: String
+    ): GradioSchemaInfo = withContext(Dispatchers.IO) {
+        val normalizedBase = gradioBaseUrl.trim().trimEnd('/')
+        if (!normalizedBase.startsWith("http://") && !normalizedBase.startsWith("https://")) {
+            throw IOException("Gradio Service URL သည် https:// ဖြင့် စတင်ရပါမည်။")
+        }
+
+        val reqBuilder = Request.Builder()
+            .url("$normalizedBase/gradio_api/info")
+            .get()
+        if (hfToken.isNotBlank()) {
+            reqBuilder.addHeader("Authorization", "Bearer ${hfToken.trim()}")
+        }
+
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            val raw = resp.body?.string() ?: ""
+            if (resp.code == 401 || resp.code == 403) {
+                if (hfToken.isBlank()) {
+                    throw IOException("Private Hugging Face Space ဖြစ်သောကြောင့် HF Token ဖြည့်သွင်းပေးပါ (HTTP ${resp.code})။")
+                } else {
+                    throw IOException("HF Token မှားယွင်းနေပါသည် (သို့) Space ဝင်ရောက်ခွင့် မရှိပါ (HTTP ${resp.code})။")
+                }
+            }
+            if (!resp.isSuccessful) {
+                throw IOException("Gradio Schema မရယူနိုင်ပါ (HTTP ${resp.code}): ${raw.take(200)}")
+            }
+
+            val root = runCatching { JSONObject(raw) }.getOrElse {
+                throw IOException("Gradio /gradio_api/info JSON ဖတ်၍မရပါ။")
+            }
+            parseGradioInfoJson(root, hasToken = hfToken.isNotBlank())
+        }
+    }
+
+    internal fun parseGradioInfoJson(root: JSONObject, hasToken: Boolean): GradioSchemaInfo {
+        val namedEndpoints = root.optJSONObject("named_endpoints")
+            ?: throw IOException("Gradio Schema ထဲတွင် named_endpoints မတွေ့ရှိပါ။")
+
+        // Prefer exact "/generate" endpoint, or discover an endpoint accepting text & voice
+        var selectedEndpointName: String? = null
+        var selectedObj: JSONObject? = null
+        if (namedEndpoints.has("/generate")) {
+            selectedEndpointName = "/generate"
+            selectedObj = namedEndpoints.getJSONObject("/generate")
+        } else {
+            val keys = namedEndpoints.keys()
+            while (keys.hasNext()) {
+                val ep = keys.next()
+                val obj = namedEndpoints.optJSONObject(ep) ?: continue
+                val params = obj.optJSONArray("parameters") ?: continue
+                val names = (0 until params.length()).mapNotNull {
+                    params.optJSONObject(it)?.optString("parameter_name")
+                }
+                if ("text" in names && "voice" in names) {
+                    selectedEndpointName = ep
+                    selectedObj = obj
+                    break
+                }
+            }
+        }
+
+        val epName = selectedEndpointName
+            ?: throw IOException("Schema ထဲတွင် Nara Mini V1 TTS Endpoint (/generate) မတွေ့ရှိပါ။")
+        val epObj = selectedObj!!
+        val paramsArr = epObj.optJSONArray("parameters")
+            ?: throw IOException("Endpoint $epName တွင် parameters မပါဝင်ပါ။")
+
+        val paramNames = mutableListOf<String>()
+        val supportedVoices = mutableListOf<String>()
+        var supportsNormalizeNumbers = false
+
+        for (i in 0 until paramsArr.length()) {
+            val p = paramsArr.getJSONObject(i)
+            val pName = p.optString("parameter_name").ifBlank { p.optString("label").lowercase() }
+            paramNames += pName
+
+            if (pName == "voice") {
+                val typeObj = p.optJSONObject("type")
+                val enumArr = typeObj?.optJSONArray("enum")
+                if (enumArr != null) {
+                    for (vIdx in 0 until enumArr.length()) {
+                        val v = enumArr.optString(vIdx).trim()
+                        if (v.isNotEmpty()) supportedVoices += v
+                    }
+                }
+            } else if (pName == "normalize_numbers") {
+                supportsNormalizeNumbers = true
+            }
+        }
+
+        if (supportedVoices.isEmpty()) {
+            throw IOException("Gradio Schema ထဲတွင် ပံ့ပိုးထားသော Voice စာရင်း မတွေ့ရှိပါ။")
+        }
+
+        val authMode = if (hasToken) "Authenticated (HF Token)" else "Public Space (No Token Needed)"
+        return GradioSchemaInfo(
+            endpointName = epName,
+            parameterNames = paramNames,
+            supportedVoices = supportedVoices,
+            supportsNormalizeNumbers = supportsNormalizeNumbers,
+            authMode = authMode
+        )
+    }
+
+    /**
+     * PART 3: Generates real Burmese speech via Nara Mini V1 Gradio Space,
+     * streams SSE until completion, downloads the temporary WAV file before expiration,
+     * and verifies format + actual audio duration. Never returns mock/placeholder audio.
+     */
+    suspend fun synthesizeWithNaraGradio(
+        gradioBaseUrl: String,
+        hfToken: String,
+        cachedSchema: GradioSchemaInfo?,
+        text: String,
+        voiceId: String,
+        normalizeNumbers: Boolean,
+        outputFile: File
+    ): NaraSynthesisResult = withContext(Dispatchers.IO) {
+        val cleanText = text.trim()
+        require(cleanText.isNotEmpty()) { "အသံထုတ်ရန် မြန်မာစာသား မပါဝင်ပါ။" }
+
+        val normalizedBase = gradioBaseUrl.trim().trimEnd('/')
+        val schema = cachedSchema ?: fetchNaraGradioSchema(normalizedBase, hfToken)
+
+        val resolvedVoice = if (voiceId in schema.supportedVoices) {
+            voiceId
+        } else {
+            throw IOException("ရွေးချယ်ထားသော Voice '$voiceId' ကို Space Schema (${schema.supportedVoices}) မှ မပံ့ပိုးပါ။")
+        }
+
+        val dataArray = JSONArray()
+        for (param in schema.parameterNames) {
+            when (param) {
+                "text" -> dataArray.put(cleanText)
+                "voice" -> dataArray.put(resolvedVoice)
+                "normalize_numbers" -> dataArray.put(normalizeNumbers)
+                else -> dataArray.put(JSONObject.NULL)
+            }
+        }
+
+        val epPath = if (schema.endpointName.startsWith("/")) schema.endpointName else "/${schema.endpointName}"
+        val postUrl = "$normalizedBase/gradio_api/call$epPath"
+        val postBody = JSONObject().put("data", dataArray).toString()
+
+        val postReqBuilder = Request.Builder()
+            .url(postUrl)
+            .post(postBody.toRequestBody("application/json".toMediaType()))
+        if (hfToken.isNotBlank()) {
+            postReqBuilder.addHeader("Authorization", "Bearer ${hfToken.trim()}")
+        }
+
+        val eventId = client.newCall(postReqBuilder.build()).execute().use { resp ->
+            val bodyStr = resp.body?.string() ?: ""
+            if (resp.code == 401 || resp.code == 403) {
+                throw IOException(
+                    if (hfToken.isBlank()) "Private Space ဖြစ်သောကြောင့် HF Token ဖြည့်သွင်းပေးပါ (HTTP ${resp.code})"
+                    else "HF Token ခွင့်ပြုချက် မအောင်မြင်ပါ (HTTP ${resp.code})"
+                )
+            }
+            if (!resp.isSuccessful) {
+                throw IOException("Nara Mini V1 Call Error (HTTP ${resp.code}): ${bodyStr.take(200)}")
+            }
+            val json = JSONObject(bodyStr)
+            json.optString("event_id").ifBlank {
+                throw IOException("Gradio မှ event_id ပြန်မလာပါ: $bodyStr")
+            }
+        }
+
+        // Stream SSE from GET /gradio_api/call{epPath}/{eventId}
+        val sseUrl = "$normalizedBase/gradio_api/call$epPath/$eventId"
+        val sseReqBuilder = Request.Builder().url(sseUrl).get()
+        if (hfToken.isNotBlank()) {
+            sseReqBuilder.addHeader("Authorization", "Bearer ${hfToken.trim()}")
+        }
+
+        var completedDataPayload: String? = null
+        var errorPayload: String? = null
+
+        client.newCall(sseReqBuilder.build()).execute().use { sseResp ->
+            if (!sseResp.isSuccessful) {
+                val errBody = sseResp.body?.string() ?: ""
+                throw IOException("Gradio SSE Stream Error (HTTP ${sseResp.code}): ${errBody.take(200)}")
+            }
+            val source = sseResp.body?.byteStream()
+                ?: throw IOException("Gradio SSE response stream is empty.")
+
+            BufferedReader(InputStreamReader(source, Charsets.UTF_8)).use { reader ->
+                var currentEvent = ""
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.startsWith("event:")) {
+                        currentEvent = line.removePrefix("event:").trim()
+                    } else if (line.startsWith("data:")) {
+                        val dataLine = line.removePrefix("data:").trim()
+                        if (currentEvent == "complete") {
+                            completedDataPayload = dataLine
+                            break
+                        } else if (currentEvent == "error") {
+                            errorPayload = dataLine
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        if (errorPayload != null) {
+            throw IOException("Nara Mini V1 TTS Generation Error: $errorPayload")
+        }
+        val finalPayload = completedDataPayload
+            ?: throw IOException("Nara Mini V1 TTS မှ Audio Output ပြန်မရရှိပါ။")
+
+        val fileUrl = extractGradioAudioUrl(finalPayload, normalizedBase)
+        outputFile.parentFile?.mkdirs()
+        downloadBinary(fileUrl, hfToken, outputFile)
+
+        // Verify downloaded audio file format and real duration (never fake success!)
+        val meta = AudioPipeline.probeAudioFormatAndDuration(outputFile)
+        if (meta.durationMs <= 0L || meta.fileSizeBytes <= 44L) {
+            outputFile.delete()
+            throw IOException("Download လုပ်ထားသော အသံဖိုင် ပျက်စီးနေပါသည် (0ms)။")
+        }
+
+        NaraSynthesisResult(
+            audioFile = outputFile,
+            durationMs = meta.durationMs,
+            sampleRateHz = meta.sampleRateHz,
+            fileSizeBytes = meta.fileSizeBytes
+        )
+    }
+
+    internal fun extractGradioAudioUrl(sseDataJson: String, normalizedBaseUrl: String): String {
+        val arr = JSONArray(sseDataJson)
+        if (arr.length() == 0) {
+            throw IOException("Gradio complete payload တွင် audio file မပါဝင်ပါ။")
+        }
+        val first = arr.optJSONObject(0)
+            ?: throw IOException("Gradio complete payload format မှားယွင်းနေပါသည်: $sseDataJson")
+
+        val directUrl = first.optString("url").takeIf { it.isNotBlank() && it != "null" }
+        if (directUrl != null) {
+            return if (directUrl.startsWith("http")) directUrl else "$normalizedBaseUrl/${directUrl.trimStart('/')}"
+        }
+
+        val path = first.optString("path").takeIf { it.isNotBlank() && it != "null" }
+            ?: throw IOException("Gradio FileData တွင် url နှင့် path မပါဝင်ပါ။")
+        return "$normalizedBaseUrl/gradio_api/file=$path"
+    }
 
     /**
      * Transcribes [audioFile] using AssemblyAI (/v2/upload -> /v2/transcript with utterances/words).
@@ -91,12 +358,15 @@ class AiServiceClients(
             for (i in 0 until utterances.length()) {
                 val u = utterances.getJSONObject(i)
                 val text = u.optString("text").trim()
+                val rawSpeaker = u.optString("speaker", "A").trim().ifBlank { "A" }
+                val speakerLabel = if (rawSpeaker.startsWith("Speaker", ignoreCase = true)) rawSpeaker else "Speaker $rawSpeaker"
                 if (text.isNotEmpty()) {
                     segments += TimedSegment(
                         index = segments.size,
                         startMs = u.optLong("start", 0L),
                         endMs = u.optLong("end", 1000L),
-                        originalText = text
+                        originalText = text,
+                        speaker = speakerLabel
                     )
                 }
             }
@@ -128,7 +398,8 @@ class AiServiceClients(
                             index = segments.size,
                             startMs = currentStart,
                             endMs = maxOf(currentEnd, currentStart + 400L),
-                            originalText = line
+                            originalText = line,
+                            speaker = "Speaker A"
                         )
                     }
                     sb.clear()
@@ -140,7 +411,7 @@ class AiServiceClients(
         if (segments.isEmpty()) {
             val fullText = json.optString("text").trim()
             if (fullText.isNotEmpty()) {
-                segments += TimedSegment(0, 0L, 4000L, fullText)
+                segments += TimedSegment(0, 0L, 4000L, fullText, speaker = "Speaker A")
             }
         }
         return segments
@@ -187,7 +458,8 @@ class AiServiceClients(
                         index = segments.size,
                         startMs = startMs,
                         endMs = maxOf(endMs, startMs + 350L),
-                        originalText = text
+                        originalText = text,
+                        speaker = "Speaker A"
                     )
                 }
             }
@@ -195,7 +467,7 @@ class AiServiceClients(
         if (segments.isEmpty()) {
             val fullText = json.optString("text").trim()
             if (fullText.isNotEmpty()) {
-                segments += TimedSegment(0, 0L, 4000L, fullText)
+                segments += TimedSegment(0, 0L, 4000L, fullText, speaker = "Speaker A")
             }
         }
         return splitLongSegments(segments)
@@ -225,7 +497,9 @@ class AiServiceClients(
                         index = out.size,
                         startMs = cursorMs,
                         endMs = maxOf(nextMs, cursorMs + 300L),
-                        originalText = slice.joinToString(" ")
+                        originalText = slice.joinToString(" "),
+                        speaker = seg.speaker,
+                        assignedVoiceId = seg.assignedVoiceId
                     )
                     cursorMs = nextMs
                     wordIdx = endIdx
@@ -256,6 +530,7 @@ class AiServiceClients(
                 inputArray.put(
                     JSONObject().apply {
                         put("index", seg.index)
+                        put("speaker", seg.speaker)
                         put("seconds", String.format("%.2f", seg.durationMs / 1000.0))
                         put("text", seg.originalText)
                     }
@@ -317,98 +592,20 @@ class AiServiceClients(
         }
     }
 
-    /**
-     * Synthesizes natural Burmese voiceover using Nara Mini V1 TTS (nara-mini-1).
-     * Supports both synchronous audio responses and asynchronous job polling.
-     */
-    suspend fun synthesizeNaraMiniV1(
-        text: String,
-        voiceId: String,
-        naraApiKey: String,
-        outputFile: File
-    ): File = withContext(Dispatchers.IO) {
-        require(naraApiKey.isNotBlank()) { "Nara Mini V1 TTS Key ဖြည့်သွင်းပေးပါ။" }
-        outputFile.parentFile?.mkdirs()
-
-        val payload = JSONObject().apply {
-            put("text", text)
-            put("model", "nara-mini-1")
+    private fun downloadBinary(url: String, hfToken: String, outputFile: File) {
+        val reqBuilder = Request.Builder().url(url).get()
+        if (hfToken.isNotBlank()) {
+            reqBuilder.addHeader("Authorization", "Bearer ${hfToken.trim()}")
         }
-
-        val req = Request.Builder()
-            .url("https://naraaudio.app/api/v1/text-to-speech/$voiceId")
-            .addHeader("Authorization", "Bearer ${naraApiKey.trim()}")
-            .addHeader("x-api-key", naraApiKey.trim())
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-
-        client.newCall(req).execute().use { resp ->
-            val contentType = resp.header("Content-Type") ?: ""
-            val bodyBytes = resp.body?.bytes() ?: ByteArray(0)
+        client.newCall(reqBuilder.build()).execute().use { resp ->
             if (!resp.isSuccessful) {
-                val errText = bodyBytes.toString(Charsets.UTF_8)
-                throw IOException("Nara Mini V1 TTS error (${resp.code}): $errText")
+                throw IOException("Gradio Audio download error (HTTP ${resp.code})")
             }
-
-            if (contentType.startsWith("audio/") || contentType.contains("octet-stream")) {
-                outputFile.writeBytes(bodyBytes)
-                return@withContext outputFile
+            val stream = resp.body?.byteStream() ?: throw IOException("Empty audio download stream")
+            FileOutputStream(outputFile).use { out ->
+                stream.copyTo(out)
+                out.flush()
             }
-
-            // Async job response
-            val json = JSONObject(bodyBytes.toString(Charsets.UTF_8))
-            val directUrl = json.optString("audio_url").takeIf { it.isNotBlank() }
-            if (directUrl != null) {
-                downloadBinary(directUrl, naraApiKey, outputFile)
-                return@withContext outputFile
-            }
-
-            val jobId = json.optString("job_id").ifBlank { json.optString("id") }
-            if (jobId.isBlank()) {
-                throw IOException("Nara Mini V1 unexpected response: $json")
-            }
-
-            var audioReady = false
-            var resolvedAudioUrl: String? = null
-            repeat(60) {
-                delay(750)
-                val pollReq = Request.Builder()
-                    .url("https://naraaudio.app/api/v1/jobs/$jobId")
-                    .addHeader("Authorization", "Bearer ${naraApiKey.trim()}")
-                    .addHeader("x-api-key", naraApiKey.trim())
-                    .get()
-                    .build()
-                val jobJson = executeJson(pollReq, "Nara TTS Job")
-                when (jobJson.optString("status")) {
-                    "done", "completed", "succeeded" -> {
-                        resolvedAudioUrl = jobJson.optString("audio_url").takeIf { it.isNotBlank() }
-                        audioReady = true
-                        return@repeat
-                    }
-                    "failed", "error" -> throw IOException("Nara Mini V1 TTS job failed: ${jobJson.optString("error")}")
-                }
-            }
-
-            if (!audioReady) throw IOException("Nara Mini V1 TTS timed out.")
-            val downloadUrl = resolvedAudioUrl ?: "https://naraaudio.app/api/v1/jobs/$jobId/audio"
-            downloadBinary(downloadUrl, naraApiKey, outputFile)
-            outputFile
-        }
-    }
-
-    private fun downloadBinary(url: String, apiKey: String, outputFile: File) {
-        val req = Request.Builder()
-            .url(url)
-            .addHeader("Authorization", "Bearer ${apiKey.trim()}")
-            .addHeader("x-api-key", apiKey.trim())
-            .get()
-            .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("Audio download error (${resp.code})")
-            }
-            val bytes = resp.body?.bytes() ?: throw IOException("Empty audio response")
-            outputFile.writeBytes(bytes)
         }
     }
 
