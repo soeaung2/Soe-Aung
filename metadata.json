@@ -1,0 +1,6 @@
+{
+  "name": "NT Recap",
+  "description": "9:16 Burmese AI video dubbing, subtitle, blur mask, and watermark studio using Groq, AssemblyAI, and Nara Mini V1 TTS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

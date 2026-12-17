@@ -1,0 +1,119 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.studioDataStore: DataStore<Preferences> by preferencesDataStore(name = "burmadub_studio_prefs")
+
+class ApiKeyRepository(private val context: Context) {
+
+    private object Keys {
+        val GROQ_API_KEY = stringPreferencesKey("groq_api_key")
+        val ASSEMBLY_API_KEY = stringPreferencesKey("assembly_api_key")
+        val NARA_API_KEY = stringPreferencesKey("nara_api_key")
+        val STT_PROVIDER = stringPreferencesKey("stt_provider")
+        val NARA_VOICE = stringPreferencesKey("nara_voice")
+
+        val SUB_TEXT_COLOR = intPreferencesKey("sub_text_color")
+        val SUB_OUTLINE_COLOR = intPreferencesKey("sub_outline_color")
+        val SUB_OUTLINE_WIDTH = floatPreferencesKey("sub_outline_width")
+        val SUB_Y_FRAC = floatPreferencesKey("sub_y_frac")
+        val SUB_BOLD = booleanPreferencesKey("sub_bold")
+        val SUB_SIZE_SP = floatPreferencesKey("sub_size_sp")
+
+        val BLUR_ENABLED = booleanPreferencesKey("blur_enabled")
+        val BLUR_Y_FRAC = floatPreferencesKey("blur_y_frac")
+        val BLUR_W_FRAC = floatPreferencesKey("blur_w_frac")
+        val BLUR_H_FRAC = floatPreferencesKey("blur_h_frac")
+        val BLUR_FROST = floatPreferencesKey("blur_frost")
+
+        val WATERMARK_TEXT = stringPreferencesKey("watermark_text")
+    }
+
+    val apiKeysFlow: Flow<ApiKeysConfig> = context.studioDataStore.data.map { prefs ->
+        ApiKeysConfig(
+            groqApiKey = prefs[Keys.GROQ_API_KEY] ?: "",
+            assemblyAiApiKey = prefs[Keys.ASSEMBLY_API_KEY] ?: "",
+            naraApiKey = prefs[Keys.NARA_API_KEY] ?: "",
+            sttProvider = prefs[Keys.STT_PROVIDER]?.let { name ->
+                SttProvider.entries.firstOrNull { it.name == name }
+            } ?: SttProvider.ASSEMBLY_AI,
+            naraVoice = prefs[Keys.NARA_VOICE]?.let { id ->
+                NaraVoice.entries.firstOrNull { it.voiceId == id }
+            } ?: NaraVoice.SHOON
+        )
+    }
+
+    suspend fun saveApiKeys(config: ApiKeysConfig) {
+        context.studioDataStore.edit { prefs ->
+            prefs[Keys.GROQ_API_KEY] = config.groqApiKey.trim()
+            prefs[Keys.ASSEMBLY_API_KEY] = config.assemblyAiApiKey.trim()
+            prefs[Keys.NARA_API_KEY] = config.naraApiKey.trim()
+            prefs[Keys.STT_PROVIDER] = config.sttProvider.name
+            prefs[Keys.NARA_VOICE] = config.naraVoice.voiceId
+        }
+    }
+
+    val subtitleStyleFlow: Flow<SubtitleStyleConfig> = context.studioDataStore.data.map { prefs ->
+        val default = SubtitleStyleConfig()
+        SubtitleStyleConfig(
+            textColorArgb = prefs[Keys.SUB_TEXT_COLOR] ?: default.textColorArgb,
+            outlineColorArgb = prefs[Keys.SUB_OUTLINE_COLOR] ?: default.outlineColorArgb,
+            outlineWidthPx = prefs[Keys.SUB_OUTLINE_WIDTH] ?: default.outlineWidthPx,
+            verticalPositionFraction = prefs[Keys.SUB_Y_FRAC] ?: default.verticalPositionFraction,
+            isBold = prefs[Keys.SUB_BOLD] ?: default.isBold,
+            fontSizeSp = prefs[Keys.SUB_SIZE_SP] ?: default.fontSizeSp
+        )
+    }
+
+    suspend fun saveSubtitleStyle(style: SubtitleStyleConfig) {
+        context.studioDataStore.edit { prefs ->
+            prefs[Keys.SUB_TEXT_COLOR] = style.textColorArgb
+            prefs[Keys.SUB_OUTLINE_COLOR] = style.outlineColorArgb
+            prefs[Keys.SUB_OUTLINE_WIDTH] = style.outlineWidthPx
+            prefs[Keys.SUB_Y_FRAC] = style.verticalPositionFraction
+            prefs[Keys.SUB_BOLD] = style.isBold
+            prefs[Keys.SUB_SIZE_SP] = style.fontSizeSp
+        }
+    }
+
+    val blurMaskFlow: Flow<BlurMaskConfig> = context.studioDataStore.data.map { prefs ->
+        val default = BlurMaskConfig()
+        BlurMaskConfig(
+            enabled = prefs[Keys.BLUR_ENABLED] ?: default.enabled,
+            verticalPositionFraction = prefs[Keys.BLUR_Y_FRAC] ?: default.verticalPositionFraction,
+            widthFraction = prefs[Keys.BLUR_W_FRAC] ?: default.widthFraction,
+            heightFraction = prefs[Keys.BLUR_H_FRAC] ?: default.heightFraction,
+            frostIntensity = prefs[Keys.BLUR_FROST] ?: default.frostIntensity
+        )
+    }
+
+    suspend fun saveBlurMask(blur: BlurMaskConfig) {
+        context.studioDataStore.edit { prefs ->
+            prefs[Keys.BLUR_ENABLED] = blur.enabled
+            prefs[Keys.BLUR_Y_FRAC] = blur.verticalPositionFraction
+            prefs[Keys.BLUR_W_FRAC] = blur.widthFraction
+            prefs[Keys.BLUR_H_FRAC] = blur.heightFraction
+            prefs[Keys.BLUR_FROST] = blur.frostIntensity
+        }
+    }
+
+    val watermarkTextFlow: Flow<String> = context.studioDataStore.data.map { prefs ->
+        prefs[Keys.WATERMARK_TEXT] ?: "NT Recap"
+    }
+
+    suspend fun saveWatermarkText(text: String) {
+        context.studioDataStore.edit { prefs ->
+            prefs[Keys.WATERMARK_TEXT] = text
+        }
+    }
+}
