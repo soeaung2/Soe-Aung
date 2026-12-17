@@ -170,4 +170,32 @@ class AudioAndAiUnitTest {
             abs(measuredHz - inputFreqHz) <= 15.0
         )
     }
+
+    @Test
+    fun `buildSequentialVoiceoverWav at 1_35x scales timeline, timestamps, and speech cleanly without overlap`() {
+        val sampleRate = 24000
+        val clip1 = ShortArray((sampleRate * 2.7).toInt()) { 3000 }
+        val clip2 = ShortArray((sampleRate * 2.7).toInt()) { 3200 }
+
+        val outWav = File(tempFolder.root, "sequential_135x.wav")
+        val res = AudioPipeline.buildSequentialVoiceoverWav(
+            totalDurationMs = 13_500L,
+            clips = listOf(
+                TimedPcmClip(startMs = 1_350L, endMs = 4_050L, pcmSamples = clip1),
+                TimedPcmClip(startMs = 5_400L, endMs = 8_100L, pcmSamples = clip2)
+            ),
+            outputWavFile = outWav,
+            sampleRate = sampleRate,
+            minGapMs = 140L,
+            playbackSpeed = 1.35
+        )
+
+        assertTrue("13500ms / 1.35 should equal ~10000ms (got ${res.totalDurationMs}ms)", abs(res.totalDurationMs - 10_000L) <= 20L)
+        assertEquals(2, res.placedWindows.size)
+        val first = res.placedWindows[0]
+        val second = res.placedWindows[1]
+        assertTrue("First start scaled to ~1000ms (${first.actualStartMs}ms)", abs(first.actualStartMs - 1000L) <= 25L)
+        assertTrue("First duration scaled to ~2000ms (${first.actualEndMs - first.actualStartMs}ms)", abs((first.actualEndMs - first.actualStartMs) - 2000L) <= 80L)
+        assertTrue("Second clip (${second.actualStartMs}ms) must not overlap first (${first.actualEndMs}ms)", second.actualStartMs >= first.actualEndMs + 80L)
+    }
 }

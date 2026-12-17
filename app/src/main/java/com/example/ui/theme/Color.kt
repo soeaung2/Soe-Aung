@@ -2,18 +2,18 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// NT Recap Clean White + Soft Sky Blue Design System
+// NT Recap Clean White + Soft Blue 💙 Design System
 val PureWhite = Color(0xFFFFFFFF)
-val SoftSkyBlue = Color(0xFFF1F8FE)
-val SoftBlue = Color(0xFF4A9FD8)
-val SoftBlueDark = Color(0xFF2B7CB3)
-val LightBlue = Color(0xFFDCEFFD)
-val CardBorderBlue = Color(0xFFDCE8F5)
+val SoftSkyBlue = Color(0xFFEDF6FF)
+val SoftBlue = Color(0xFF56A8EE)
+val SoftBlueDark = Color(0xFF2B7AC4)
+val LightBlue = Color(0xFFD6ECFE)
+val CardBorderBlue = Color(0xFFCEE5FB)
 
-val DarkNavy = Color(0xFF263746)
-val MutedGray = Color(0xFF718096)
+val DarkNavy = Color(0xFF1F3244)
+val MutedGray = Color(0xFF64748B)
 val LightBorderGray = Color(0xFFE2E8F0)
-val PendingBgGray = Color(0xFFF8FAFC)
+val PendingBgGray = Color(0xFFF8FBFF)
 val PendingIconGray = Color(0xFF94A3B8)
 
 // Semantic Status Colors (Soft Green & Soft Red)

@@ -19,3 +19,12 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+-keep class com.example.data.** { *; }
+-keep class com.example.media.** { *; }
+-keep class androidx.media3.** { *; }
+-dontwarn androidx.media3.**
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-keepattributes Signature,InnerClasses,EnclosingMethod
+

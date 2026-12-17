@@ -96,6 +96,9 @@ fun EditorScreen(
     onUpdateSubtitle: ((SubtitleStyleConfig) -> SubtitleStyleConfig) -> Unit,
     onUpdateBlur: ((BlurMaskConfig) -> BlurMaskConfig) -> Unit,
     onUpdateBranding: ((BrandingConfig) -> BrandingConfig) -> Unit,
+    onLogoPicked: (Uri) -> Unit = {},
+    onRemoveLogo: () -> Unit = {},
+    onMoveLogoDelta: (Float, Float) -> Unit = { _, _ -> },
     onMoveWatermarkDelta: (Float, Float) -> Unit,
     onSelectSttProvider: (SttProvider) -> Unit,
     onSelectNaraVoice: (NaraVoice) -> Unit,
@@ -123,6 +126,12 @@ fun EditorScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) onVideoPicked(uri)
+    }
+
+    val logoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onLogoPicked(uri)
     }
 
     LaunchedEffect(uiState.settingsSavedToast) {
@@ -271,7 +280,11 @@ fun EditorScreen(
                 .imePadding()
         ) {
             // Responsive Sticky 9:16 Preview Height: keeps top preview sticky without squeezing controls
-            val stickyPreviewHeight = (maxHeight * 0.32f).coerceIn(128.dp, 240.dp)
+            val stickyPreviewHeight = if (uiState.selectedVideoUri != null) {
+                (maxHeight * 0.28f).coerceIn(104.dp, 220.dp)
+            } else {
+                (maxHeight * 0.32f).coerceIn(120.dp, 236.dp)
+            }
 
             Column(
                 modifier = Modifier
@@ -301,6 +314,7 @@ fun EditorScreen(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                             )
                         },
+                        onMoveLogoDelta = onMoveLogoDelta,
                         onMoveWatermarkDelta = onMoveWatermarkDelta,
                         maxPreviewHeight = stickyPreviewHeight
                     )
@@ -415,7 +429,13 @@ fun EditorScreen(
                             EditorBottomTab.WATERMARK -> {
                                 WatermarkSettingsSection(
                                     branding = uiState.branding,
-                                    onUpdateBranding = onUpdateBranding
+                                    onUpdateBranding = onUpdateBranding,
+                                    onPickLogoClick = {
+                                        logoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    onRemoveLogoClick = onRemoveLogo
                                 )
                             }
                             EditorBottomTab.API_KEYS -> {

@@ -834,6 +834,125 @@ class AiServiceClients(
         }
     }
 
+    suspend fun generateStoryThumbnailAndHashtags(
+        segments: List<TimedSegment>,
+        videoDurationMs: Long,
+        groqApiKey: String
+    ): StoryMarketingResult = withContext(Dispatchers.IO) {
+        val trimmedKey = groqApiKey.trim()
+        val fallbackSceneMs = computeFallbackSceneMs(segments, videoDurationMs)
+        val fallbackCaption = buildFallbackCaption(segments)
+        val fallbackTags = "#NTRecap #MyanmarMovieRecap #MovieRecap #TikTokMyanmar #မြန်မာဇာတ်ကား #ဇာတ်လမ်းအကျဉ်း #fyp #foryou"
+
+        if (trimmedKey.isBlank() || segments.isEmpty()) {
+            return@withContext StoryMarketingResult(fallbackSceneMs, fallbackCaption, fallbackTags)
+        }
+
+        val candidateModels = runCatching {
+            fetchGroqAvailableModels(trimmedKey).orderedCandidates
+        }.getOrElse { AiApiConfig.GROQ_CHAT_MODELS_PRIORITY }
+
+        val transcriptSummary = JSONArray().apply {
+            segments.take(60).forEach { seg ->
+                put(
+                    JSONObject().apply {
+                        put("start_ms", seg.startMs)
+                        put("end_ms", seg.endMs)
+                        put("original", seg.originalText.take(140))
+                        put("burmese", seg.burmeseText.take(140))
+                    }
+                )
+            }
+        }
+
+        val systemPrompt = """
+            You are a viral Myanmar Movie/Video Recap TikTok creator for NT Recap.
+            Read the entire timed story transcript to understand the plot, climax, and emotional hook.
+            Return ONLY valid JSON matching this schema (no markdown fences, no extra text):
+            {
+              "best_scene_ms": 12500,
+              "thumbnail_caption": "Short punchy Burmese hook (5 to 12 words, spoken Myanmar, exciting cliffhanger)",
+              "tiktok_hashtags": "#NTRecap #မြန်မာဇာတ်ကား #MovieRecap ... (8 to 12 relevant Burmese + English TikTok hashtags separated by spaces)"
+            }
+            Rules:
+            - best_scene_ms MUST be a millisecond integer between 500 and ${(videoDurationMs - 500L).coerceAtLeast(1000L)} matching a dramatic turning point.
+            - thumbnail_caption MUST be natural spoken Burmese summarizing the main hook without spoilers.
+            - tiktok_hashtags MUST fit the actual story genre and mood, all starting with '#'.
+        """.trimIndent()
+
+        val userPrompt = "Video duration: ${videoDurationMs}ms\nTimed story lines:\n$transcriptSummary"
+
+        return@withContext runCatching {
+            val respJson = executeGroqChatWithFallback(
+                apiKey = trimmedKey,
+                candidateModels = candidateModels,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt
+            )
+            val content = respJson
+                .optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                ?.trim()
+                .orEmpty()
+            parseStoryMarketingJson(content, videoDurationMs, segments)
+        }.getOrElse {
+            StoryMarketingResult(fallbackSceneMs, fallbackCaption, fallbackTags)
+        }
+    }
+
+    internal fun parseStoryMarketingJson(
+        rawContent: String,
+        videoDurationMs: Long,
+        segments: List<TimedSegment>
+    ): StoryMarketingResult {
+        val cleaned = rawContent.trim()
+            .replace(Regex("^```(?:json)?\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s*```$"), "")
+            .replace(Regex(",\\s*([}\\]])"), "$1")
+            .trim()
+        val objSlice = extractBracketSlice(cleaned, '{', '}') ?: cleaned
+        val obj = JSONObject(objSlice)
+
+        val minMs = 400L.coerceAtMost(videoDurationMs / 2)
+        val maxMs = (videoDurationMs - 400L).coerceAtLeast(minMs)
+        val parsedSceneMs = obj.optLong("best_scene_ms", computeFallbackSceneMs(segments, videoDurationMs))
+            .coerceIn(minMs, maxMs)
+
+        val caption = obj.optString("thumbnail_caption", "").trim()
+            .ifBlank { buildFallbackCaption(segments) }
+
+        val rawTags = when (val tagsVal = obj.opt("tiktok_hashtags")) {
+            is JSONArray -> (0 until tagsVal.length()).mapNotNull { tagsVal.optString(it).trim().takeIf(String::isNotEmpty) }.joinToString(" ")
+            else -> obj.optString("tiktok_hashtags", "").trim()
+        }
+        val normalizedTags = rawTags
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .map { if (it.startsWith("#")) it else "#$it" }
+            .distinct()
+            .joinToString(" ")
+            .ifBlank { "#NTRecap #MyanmarMovieRecap #MovieRecap #မြန်မာဇာတ်ကား #fyp" }
+
+        return StoryMarketingResult(
+            bestSceneMs = parsedSceneMs,
+            thumbnailCaption = caption,
+            hashtags = normalizedTags
+        )
+    }
+
+    private fun computeFallbackSceneMs(segments: List<TimedSegment>, videoDurationMs: Long): Long {
+        if (segments.isEmpty()) return (videoDurationMs * 0.42f).toLong().coerceAtLeast(500L)
+        val midSeg = segments[(segments.size * 2) / 5]
+        return ((midSeg.startMs + midSeg.endMs) / 2L).coerceIn(400L, (videoDurationMs - 400L).coerceAtLeast(400L))
+    }
+
+    private fun buildFallbackCaption(segments: List<TimedSegment>): String {
+        val sample = segments.firstOrNull { it.burmeseText.isNotBlank() }?.burmeseText?.trim().orEmpty()
+        return if (sample.isNotEmpty()) sample.take(48) else "မထင်မှတ်ထားတဲ့ ဇာတ်သိမ်း"
+    }
+
     private suspend fun executeGroqChatWithFallback(
         apiKey: String,
         candidateModels: List<String>,

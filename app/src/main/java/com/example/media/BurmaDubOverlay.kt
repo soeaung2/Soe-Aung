@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
@@ -22,10 +23,11 @@ import com.example.data.BlurMaskConfig
 import com.example.data.BrandingConfig
 import com.example.data.SubtitleStyleConfig
 import com.example.data.TimedSegment
+import java.io.File
 
 /**
- * Draws time-synced Burmese subtitles, circular user logo, watermark text,
- * and subtle frosted-glass border highlight directly onto rendered 9:16 video frames.
+ * Draws time-synced compact Burmese subtitles, circular user logo, watermark text,
+ * and subtle dark-frost border highlight directly onto rendered 9:16 video frames.
  */
 @UnstableApi
 class BurmaDubOverlay(
@@ -39,6 +41,8 @@ class BurmaDubOverlay(
     private val myanmarTypeface: Typeface =
         runCatching { ResourcesCompat.getFont(context, R.font.noto_sans_myanmar) }.getOrNull()
             ?: Typeface.DEFAULT
+
+    private val circularLogoBitmap: Bitmap? = loadCircularLogoBitmap(context, brandingConfig.logoUriString)
 
     private val fillTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = myanmarTypeface
@@ -59,13 +63,21 @@ class BurmaDubOverlay(
         typeface = Typeface.create(myanmarTypeface, Typeface.BOLD)
         color = brandingConfig.watermarkColorArgb
         alpha = (brandingConfig.watermarkAlpha * 255f).toInt().coerceIn(20, 255)
-        setShadowLayer(4f, 1.5f, 1.5f, Color.argb(140, 0, 0, 0))
+        setShadowLayer(3.5f, 1.2f, 1.2f, Color.argb(145, 0, 0, 0))
     }
 
-    private val frostBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    private val logoRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2.5f
-        color = Color.argb(85, 255, 255, 255)
+        strokeWidth = 3f
+        color = Color.argb(180, 255, 255, 255)
+    }
+
+    private val darkFrostBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        color = Color.argb(65, 255, 255, 255)
     }
 
     override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
@@ -74,20 +86,28 @@ class BurmaDubOverlay(
         val h = canvas.height.toFloat().coerceAtLeast(1f)
         val timeMs = presentationTimeUs / 1000L
 
-        // 1. Subtle frosted border hint for blur box (actual blur is done by FrostedBlurGlEffect)
         if (blurConfig.enabled) {
             val bw = w * blurConfig.widthFraction
             val bh = h * blurConfig.heightFraction
             val cx = w * 0.5f
             val cy = (h * blurConfig.verticalPositionFraction).coerceIn(bh / 2f, h - bh / 2f)
             val rect = RectF(cx - bw / 2f, cy - bh / 2f, cx + bw / 2f, cy + bh / 2f)
-            canvas.drawRoundRect(rect, 22f, 22f, frostBorderPaint)
+            canvas.drawRoundRect(rect, 20f, 20f, darkFrostBorderPaint)
         }
 
-        // 3. Watermark text at user-dragged position
+        circularLogoBitmap?.let { logo ->
+            val diameter = (w * brandingConfig.logoSizeFraction).coerceIn(48f, w * 0.35f)
+            val radius = diameter / 2f
+            val cx = (w * brandingConfig.logoXFraction).coerceIn(radius + 10f, w - radius - 10f)
+            val cy = (h * brandingConfig.logoYFraction).coerceIn(radius + 10f, h - radius - 10f)
+            val dst = RectF(cx - radius, cy - radius, cx + radius, cy + radius)
+            canvas.drawBitmap(logo, null, dst, logoPaint)
+            canvas.drawCircle(cx, cy, radius, logoRingPaint)
+        }
+
         val wmText = brandingConfig.watermarkText.trim()
         if (wmText.isNotEmpty()) {
-            val wmPx = (brandingConfig.watermarkSizeSp * (w / 360f)).coerceIn(22f, 96f)
+            val wmPx = (brandingConfig.watermarkSizeSp * (w / 360f)).coerceIn(18f, 72f)
             watermarkPaint.textSize = wmPx
             val textWidth = watermarkPaint.measureText(wmText)
             val cx = (w * brandingConfig.watermarkXFraction).coerceIn(textWidth / 2f + 12f, w - textWidth / 2f - 12f)
@@ -96,12 +116,11 @@ class BurmaDubOverlay(
             canvas.drawText(wmText, x, cy, watermarkPaint)
         }
 
-        // 4. Time-synced Burmese subtitle
         val activeSegment = segments.firstOrNull { timeMs in it.startMs..it.endMs }
         val subtitleText = activeSegment?.burmeseText?.trim().orEmpty()
         if (subtitleText.isNotEmpty()) {
             val scaleFactor = w / 360f
-            val pxSize = (subtitleStyle.fontSizeSp * scaleFactor).coerceIn(28f, 120f)
+            val pxSize = (subtitleStyle.fontSizeSp * scaleFactor).coerceIn(20f, 84f)
             val maxTextWidth = (w * 0.88f).toInt().coerceAtLeast(100)
 
             fillTextPaint.textSize = pxSize
@@ -111,19 +130,19 @@ class BurmaDubOverlay(
             strokeTextPaint.textSize = pxSize
             strokeTextPaint.isFakeBoldText = subtitleStyle.isBold
             strokeTextPaint.color = subtitleStyle.outlineColorArgb
-            strokeTextPaint.strokeWidth = (subtitleStyle.outlineWidthPx * (scaleFactor * 0.6f)).coerceAtLeast(0f)
+            strokeTextPaint.strokeWidth = (subtitleStyle.outlineWidthPx * (scaleFactor * 0.55f)).coerceAtLeast(0f)
 
             val strokeLayout = StaticLayout.Builder
                 .obtain(subtitleText, 0, subtitleText.length, strokeTextPaint, maxTextWidth)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setLineSpacing(4f, 1.08f)
+                .setLineSpacing(3f, 1.06f)
                 .setIncludePad(false)
                 .build()
 
             val fillLayout = StaticLayout.Builder
                 .obtain(subtitleText, 0, subtitleText.length, fillTextPaint, maxTextWidth)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setLineSpacing(4f, 1.08f)
+                .setLineSpacing(3f, 1.06f)
                 .setIncludePad(false)
                 .build()
 
@@ -146,23 +165,28 @@ class BurmaDubOverlay(
         if (uriStr.isNullOrBlank()) return null
         return runCatching {
             val uri = Uri.parse(uriStr)
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                val raw = BitmapFactory.decodeStream(stream) ?: return null
-                val size = minOf(raw.width, raw.height).coerceAtLeast(1)
-                val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-                val c = Canvas(out)
-                val path = Path().apply {
-                    addCircle(size / 2f, size / 2f, size / 2f, Path.Direction.CW)
+            val raw: Bitmap? = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                BitmapFactory.decodeFile(File(uri.path!!).absolutePath)
+            } else {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)
                 }
-                c.clipPath(path)
-                val left = (raw.width - size) / 2
-                val top = (raw.height - size) / 2
-                val srcRect = android.graphics.Rect(left, top, left + size, top + size)
-                val dstRect = android.graphics.Rect(0, 0, size, size)
-                c.drawBitmap(raw, srcRect, dstRect, Paint(Paint.ANTI_ALIAS_FLAG))
-                if (raw !== out) raw.recycle()
-                out
             }
+            if (raw == null) return null
+            val size = minOf(raw.width, raw.height).coerceAtLeast(1)
+            val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val c = Canvas(out)
+            val path = Path().apply {
+                addCircle(size / 2f, size / 2f, size / 2f, Path.Direction.CW)
+            }
+            c.clipPath(path)
+            val left = (raw.width - size) / 2
+            val top = (raw.height - size) / 2
+            val srcRect = Rect(left, top, left + size, top + size)
+            val dstRect = Rect(0, 0, size, size)
+            c.drawBitmap(raw, srcRect, dstRect, Paint(Paint.ANTI_ALIAS_FLAG))
+            if (raw !== out) raw.recycle()
+            out
         }.getOrNull()
     }
 }

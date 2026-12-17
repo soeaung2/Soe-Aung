@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,7 +20,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FormatColorText
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -27,8 +31,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -41,10 +47,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.ApiKeysConfig
 import com.example.data.BlurMaskConfig
 import com.example.data.BrandingConfig
@@ -162,7 +172,7 @@ fun SubtitleSettingsSection(
                 LabeledSlider(
                     label = "စာလုံးအရွယ်အစား",
                     value = subtitleStyle.fontSizeSp,
-                    valueRange = 14f..34f,
+                    valueRange = 10f..26f,
                     displayValue = "${subtitleStyle.fontSizeSp.toInt()}sp",
                     onValueChange = { v -> onUpdateSubtitle { it.copy(fontSizeSp = v) } },
                     testTag = "sub_size_slider"
@@ -204,8 +214,8 @@ fun SubtitleSettingsSection(
                     ) {
                         Icon(Icons.Rounded.BlurOn, contentDescription = null, tint = SoftBlue, modifier = Modifier.size(20.dp))
                         Column {
-                            Text("မူရင်းစာတန်း ဝါးရန် (Frosted Blur)", style = MaterialTheme.typography.titleMedium, color = DarkNavy)
-                            Text("မှုန်မှုန်အကြည်လေး ဖြစ်စေသည်", style = MaterialTheme.typography.bodySmall, color = MutedGray)
+                            Text("မူရင်းစာတန်း ဝါးရန် (Dark Smoked Blur)", style = MaterialTheme.typography.titleMedium, color = DarkNavy)
+                            Text("အနက်အကြည် မှုန်ဝါးဝါး ဖြစ်စေသည်", style = MaterialTheme.typography.bodySmall, color = MutedGray)
                         }
                     }
                     Switch(
@@ -422,8 +432,12 @@ fun VoiceSettingsSection(
 fun WatermarkSettingsSection(
     branding: BrandingConfig,
     onUpdateBranding: ((BrandingConfig) -> BrandingConfig) -> Unit,
+    onPickLogoClick: () -> Unit = {},
+    onRemoveLogoClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -445,18 +459,153 @@ fun WatermarkSettingsSection(
             ) {
                 Icon(Icons.Rounded.Title, contentDescription = null, tint = SoftBlue, modifier = Modifier.size(20.dp))
                 Column {
-                    Text("Text Watermark Settings", style = MaterialTheme.typography.titleMedium, color = DarkNavy)
+                    Text("Logo & Watermark Settings", style = MaterialTheme.typography.titleMedium, color = DarkNavy)
                     Text(
-                        text = "NT Recap Text Watermark ကို Preview ပေါ်တွင်လည်း ဆွဲရွှေ့နိုင်သည်",
+                        text = "Logo အဝိုင်းနှင့် Watermark ကို Preview ပေါ်တွင် ဆွဲရွှေ့နိုင်သည်",
                         style = MaterialTheme.typography.bodySmall,
                         color = MutedGray
                     )
                 }
             }
 
+            // Circular Channel Logo Upload & Sizing
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = SoftSkyBlue,
+                border = BorderStroke(1.dp, CardBorderBlue)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val logoUri = branding.logoUriString
+                        if (!logoUri.isNullOrBlank()) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(Uri.parse(logoUri))
+                                    .build(),
+                                contentDescription = "Selected Circular Logo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .border(1.5.dp, SoftBlue, CircleShape)
+                                    .testTag("selected_logo_thumbnail")
+                            )
+                        } else {
+                            Surface(
+                                shape = CircleShape,
+                                color = LightBlue,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AddPhotoAlternate,
+                                        contentDescription = null,
+                                        tint = SoftBlue,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Circular Logo (အဝိုင်းပုံ Logo)", style = MaterialTheme.typography.bodyLarge, color = DarkNavy)
+                            Text(
+                                text = if (branding.logoUriString.isNullOrBlank()) "Logo ထည့်မထားသေးပါ" else "Logo ထည့်သွင်းပြီးပါပြီ",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MutedGray
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onPickLogoClick,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SoftBlue,
+                                contentColor = PureWhite
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("pick_logo_button")
+                        ) {
+                            Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (branding.logoUriString.isNullOrBlank()) "Logo ထည့်ရန်" else "Logo ပြောင်းရန်",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+
+                        if (!branding.logoUriString.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = onRemoveLogoClick,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, CardBorderBlue),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = PureWhite,
+                                    contentColor = DarkNavy
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("remove_logo_button")
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove Logo", modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("ဖယ်ရှား", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+
+                    if (!branding.logoUriString.isNullOrBlank()) {
+                        LabeledSlider(
+                            label = "Logo အရွယ်အစား (Size)",
+                            value = branding.logoSizeFraction,
+                            valueRange = 0.08f..0.28f,
+                            displayValue = "${(branding.logoSizeFraction * 100).toInt()}%",
+                            onValueChange = { v -> onUpdateBranding { it.copy(logoSizeFraction = v) } },
+                            testTag = "logo_size_slider"
+                        )
+                        LabeledSlider(
+                            label = "Logo အလျားလိုက် နေရာ (X)",
+                            value = branding.logoXFraction,
+                            valueRange = 0.08f..0.92f,
+                            displayValue = "${(branding.logoXFraction * 100).toInt()}%",
+                            onValueChange = { v -> onUpdateBranding { it.copy(logoXFraction = v) } },
+                            testTag = "logo_x_slider"
+                        )
+                        LabeledSlider(
+                            label = "Logo အပေါ် / အောက် နေရာ (Y)",
+                            value = branding.logoYFraction,
+                            valueRange = 0.06f..0.94f,
+                            displayValue = "${(branding.logoYFraction * 100).toInt()}%",
+                            onValueChange = { v -> onUpdateBranding { it.copy(logoYFraction = v) } },
+                            testTag = "logo_y_slider"
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = CardBorderBlue, thickness = 1.dp)
+
             OutlinedTextField(
                 value = branding.watermarkText,
-                onValueChange = { txt -> onUpdateBranding { it.copy(watermarkText = txt, logoUriString = null) } },
+                onValueChange = { txt -> onUpdateBranding { it.copy(watermarkText = txt) } },
                 label = { Text("Watermark Text") },
                 placeholder = { Text("NT Recap") },
                 singleLine = true,

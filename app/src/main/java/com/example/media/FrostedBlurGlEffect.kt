@@ -13,8 +13,8 @@ import androidx.media3.effect.GlShaderProgram
 import com.example.data.BlurMaskConfig
 
 /**
- * Custom OpenGL ES 2.0 Media3 GlEffect that renders a translucent frosted-glass blur
- * ("မှုန်မှုန်အကြည်လေး") strictly over the original burned-in subtitle region.
+ * Custom OpenGL ES 2.0 Media3 GlEffect that renders a smoked dark translucent frosted-glass blur
+ * ("အနက်အကြည် မှုန်ဝါးဝါးလေး") strictly over the original burned-in subtitle region.
  */
 @UnstableApi
 class FrostedBlurGlEffect(
@@ -67,14 +67,13 @@ private class FrostedBlurShaderProgram(
 
             val halfW = (blurConfig.widthFraction / 2f).coerceIn(0.08f, 0.5f)
             val halfH = (blurConfig.heightFraction / 2f).coerceIn(0.02f, 0.25f)
-            // Note: OpenGL texture Y=0 is bottom, Y=1 is top; UI Y=0 is top, Y=1 is bottom
             val glCenterY = (1f - blurConfig.verticalPositionFraction).coerceIn(halfH, 1f - halfH)
 
             glProgram.setFloatsUniform(
                 "uBoxBounds",
                 floatArrayOf(0.5f - halfW, glCenterY - halfH, 0.5f + halfW, glCenterY + halfH)
             )
-            glProgram.setFloatUniform("uFrostAlpha", blurConfig.frostIntensity.coerceIn(0.05f, 0.75f))
+            glProgram.setFloatUniform("uFrostAlpha", blurConfig.frostIntensity.coerceIn(0.05f, 0.85f))
 
             glProgram.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -119,10 +118,10 @@ private class FrostedBlurShaderProgram(
                     return;
                 }
 
-                // Multi-ring frosted glass Gaussian-style blur
+                // Multi-ring smoked dark frosted glass blur
                 vec4 acc = vec4(0.0);
                 float totalW = 0.0;
-                float stepPx = 4.5 + uFrostAlpha * 8.0;
+                float stepPx = 5.5 + uFrostAlpha * 9.5;
                 for (int x = -3; x <= 3; x++) {
                     for (int y = -3; y <= 3; y++) {
                         vec2 off = vec2(float(x), float(y)) * uTexelSize * stepPx;
@@ -133,8 +132,9 @@ private class FrostedBlurShaderProgram(
                 }
                 vec4 blurred = acc / totalW;
 
-                // Soft translucent frosted glass tint (not black!)
-                vec3 frostColor = mix(blurred.rgb, vec3(0.92, 0.95, 1.0), 0.18 + uFrostAlpha * 0.25);
+                // Dark smoked translucent glass tint ("အနက်အကြည် မှုန်ဝါးဝါးလေး")
+                vec3 darkSmokedTint = vec3(0.04, 0.06, 0.09);
+                vec3 frostColor = mix(blurred.rgb, darkSmokedTint, 0.26 + uFrostAlpha * 0.36);
                 float edgeMask = 1.0 - smoothstep(-0.004, 0.006, sdf);
                 vec3 finalRgb = mix(orig.rgb, frostColor, edgeMask);
                 gl_FragColor = vec4(finalRgb, orig.a);

@@ -40,6 +40,14 @@ class ApiKeyRepository(private val context: Context) {
         val BLUR_FROST = floatPreferencesKey("blur_frost")
 
         val WATERMARK_TEXT = stringPreferencesKey("watermark_text")
+        val WATERMARK_X_FRAC = floatPreferencesKey("watermark_x_frac")
+        val WATERMARK_Y_FRAC = floatPreferencesKey("watermark_y_frac")
+        val WATERMARK_SIZE_SP = floatPreferencesKey("watermark_size_sp")
+        val WATERMARK_ALPHA = floatPreferencesKey("watermark_alpha")
+        val LOGO_URI = stringPreferencesKey("logo_uri")
+        val LOGO_X_FRAC = floatPreferencesKey("logo_x_frac")
+        val LOGO_Y_FRAC = floatPreferencesKey("logo_y_frac")
+        val LOGO_SIZE_FRAC = floatPreferencesKey("logo_size_frac")
     }
 
     val apiKeysFlow: Flow<ApiKeysConfig> = context.studioDataStore.data.map { prefs ->
@@ -82,7 +90,7 @@ class ApiKeyRepository(private val context: Context) {
             outlineWidthPx = prefs[Keys.SUB_OUTLINE_WIDTH] ?: default.outlineWidthPx,
             verticalPositionFraction = prefs[Keys.SUB_Y_FRAC] ?: default.verticalPositionFraction,
             isBold = prefs[Keys.SUB_BOLD] ?: default.isBold,
-            fontSizeSp = prefs[Keys.SUB_SIZE_SP] ?: default.fontSizeSp
+            fontSizeSp = (prefs[Keys.SUB_SIZE_SP] ?: default.fontSizeSp).coerceIn(10f, 26f)
         )
     }
 
@@ -115,6 +123,39 @@ class ApiKeyRepository(private val context: Context) {
             prefs[Keys.BLUR_W_FRAC] = blur.widthFraction
             prefs[Keys.BLUR_H_FRAC] = blur.heightFraction
             prefs[Keys.BLUR_FROST] = blur.frostIntensity
+        }
+    }
+
+    val brandingFlow: Flow<BrandingConfig> = context.studioDataStore.data.map { prefs ->
+        val default = BrandingConfig()
+        BrandingConfig(
+            logoUriString = prefs[Keys.LOGO_URI]?.takeIf { it.isNotBlank() },
+            logoXFraction = prefs[Keys.LOGO_X_FRAC] ?: default.logoXFraction,
+            logoYFraction = prefs[Keys.LOGO_Y_FRAC] ?: default.logoYFraction,
+            logoSizeFraction = prefs[Keys.LOGO_SIZE_FRAC] ?: default.logoSizeFraction,
+            watermarkText = prefs[Keys.WATERMARK_TEXT] ?: default.watermarkText,
+            watermarkXFraction = prefs[Keys.WATERMARK_X_FRAC] ?: default.watermarkXFraction,
+            watermarkYFraction = prefs[Keys.WATERMARK_Y_FRAC] ?: default.watermarkYFraction,
+            watermarkSizeSp = prefs[Keys.WATERMARK_SIZE_SP] ?: default.watermarkSizeSp,
+            watermarkAlpha = prefs[Keys.WATERMARK_ALPHA] ?: default.watermarkAlpha
+        )
+    }
+
+    suspend fun saveBranding(branding: BrandingConfig) {
+        context.studioDataStore.edit { prefs ->
+            if (branding.logoUriString.isNullOrBlank()) {
+                prefs.remove(Keys.LOGO_URI)
+            } else {
+                prefs[Keys.LOGO_URI] = branding.logoUriString
+            }
+            prefs[Keys.LOGO_X_FRAC] = branding.logoXFraction
+            prefs[Keys.LOGO_Y_FRAC] = branding.logoYFraction
+            prefs[Keys.LOGO_SIZE_FRAC] = branding.logoSizeFraction
+            prefs[Keys.WATERMARK_TEXT] = branding.watermarkText
+            prefs[Keys.WATERMARK_X_FRAC] = branding.watermarkXFraction
+            prefs[Keys.WATERMARK_Y_FRAC] = branding.watermarkYFraction
+            prefs[Keys.WATERMARK_SIZE_SP] = branding.watermarkSizeSp
+            prefs[Keys.WATERMARK_ALPHA] = branding.watermarkAlpha
         }
     }
 

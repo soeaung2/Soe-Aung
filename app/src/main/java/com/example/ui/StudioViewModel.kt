@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.media.MediaPlayer
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -22,12 +23,14 @@ import com.example.data.NaraVoice
 import com.example.data.ProcessStepState
 import com.example.data.ProcessStepType
 import com.example.data.ProviderConnectionStatus
+import com.example.data.RECAP_PLAYBACK_SPEED
 import com.example.data.StepStatus
 import com.example.data.SttProvider
 import com.example.data.SubtitleStyleConfig
 import com.example.data.TimedPcmClip
 import com.example.data.TimedSegment
 import com.example.media.RenderOutput
+import com.example.media.ThumbnailGenerator
 import com.example.media.VideoRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,6 +42,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 
 data class StudioUiState(
     val apiKeys: ApiKeysConfig = ApiKeysConfig(),
@@ -66,7 +70,18 @@ data class StudioUiState(
     val processingError: String? = null,
     val isDownloadingToGallery: Boolean = false,
     val savedGalleryUri: Uri? = null,
-    val galleryMessage: String? = null
+    val galleryMessage: String? = null,
+
+    // Result Screen: AI Story Thumbnail & TikTok Hashtags
+    val shouldOpenResultScreen: Boolean = false,
+    val bestSceneMs: Long = 0L,
+    val thumbnailCaption: String = "",
+    val thumbnailFilePath: String? = null,
+    val thumbnailVersion: Int = 0,
+    val hashtagsText: String = "",
+    val isDownloadingThumbnail: Boolean = false,
+    val savedThumbnailUri: Uri? = null,
+    val thumbnailMessage: String? = null
 )
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
@@ -78,6 +93,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
 
     private var pipelineJob: Job? = null
+    private var thumbnailRegenJob: Job? = null
+    private var cachedSceneFrame: Bitmap? = null
     private var mediaPlayer: MediaPlayer? = null
     @Volatile
     private var keysModifiedInSession = false
@@ -96,12 +113,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             runCatching {
                 val savedSub = repo.subtitleStyleFlow.first()
                 val savedBlur = repo.blurMaskFlow.first()
-                val savedWatermark = repo.watermarkTextFlow.first()
+                val savedBranding = repo.brandingFlow.first()
                 _uiState.update {
                     it.copy(
                         subtitleStyle = savedSub,
                         blurMask = savedBlur,
-                        branding = it.branding.copy(watermarkText = savedWatermark)
+                        branding = savedBranding
                     )
                 }
             }
@@ -111,6 +128,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         stopAudioPlayback()
+        cachedSceneFrame?.recycle()
+        cachedSceneFrame = null
     }
 
     fun openSettings() {
@@ -525,34 +544,79 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun updateBranding(transform: (BrandingConfig) -> BrandingConfig) {
         _uiState.update { state ->
             val updated = transform(state.branding)
-            if (updated.watermarkText != state.branding.watermarkText) {
-                viewModelScope.launch { repo.saveWatermarkText(updated.watermarkText) }
-            }
+            viewModelScope.launch { repo.saveBranding(updated) }
             state.copy(branding = updated)
+        }
+    }
+
+    fun selectLogoImage(uri: Uri) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val savedLogoUri = withContext(Dispatchers.IO) {
+                runCatching {
+                    val destFile = File(ctx.filesDir, "nt_recap_logo.png")
+                    ctx.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(destFile).use { output ->
+                            input.copyTo(output)
+                            output.flush()
+                        }
+                    }
+                    if (destFile.exists() && destFile.length() > 0L) {
+                        Uri.fromFile(destFile).toString()
+                    } else {
+                        uri.toString()
+                    }
+                }.getOrElse { uri.toString() }
+            }
+            _uiState.update { state ->
+                val updated = state.branding.copy(logoUriString = savedLogoUri)
+                viewModelScope.launch { repo.saveBranding(updated) }
+                state.copy(
+                    branding = updated,
+                    settingsSavedToast = "Circular Logo ထည့်သွင်းပြီးပါပြီ။"
+                )
+            }
+        }
+    }
+
+    fun removeLogoImage() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                File(ctx.filesDir, "nt_recap_logo.png").delete()
+            }
+        }
+        _uiState.update { state ->
+            val updated = state.branding.copy(logoUriString = null)
+            viewModelScope.launch { repo.saveBranding(updated) }
+            state.copy(
+                branding = updated,
+                settingsSavedToast = "Logo ဖယ်ရှားပြီးပါပြီ။"
+            )
         }
     }
 
     fun moveLogoByDelta(dxFraction: Float, dyFraction: Float) {
         _uiState.update { state ->
             val b = state.branding
-            state.copy(
-                branding = b.copy(
-                    logoXFraction = (b.logoXFraction + dxFraction).coerceIn(0.08f, 0.92f),
-                    logoYFraction = (b.logoYFraction + dyFraction).coerceIn(0.06f, 0.94f)
-                )
+            val updated = b.copy(
+                logoXFraction = (b.logoXFraction + dxFraction).coerceIn(0.08f, 0.92f),
+                logoYFraction = (b.logoYFraction + dyFraction).coerceIn(0.06f, 0.94f)
             )
+            viewModelScope.launch { repo.saveBranding(updated) }
+            state.copy(branding = updated)
         }
     }
 
     fun moveWatermarkByDelta(dxFraction: Float, dyFraction: Float) {
         _uiState.update { state ->
             val b = state.branding
-            state.copy(
-                branding = b.copy(
-                    watermarkXFraction = (b.watermarkXFraction + dxFraction).coerceIn(0.10f, 0.90f),
-                    watermarkYFraction = (b.watermarkYFraction + dyFraction).coerceIn(0.05f, 0.95f)
-                )
+            val updated = b.copy(
+                watermarkXFraction = (b.watermarkXFraction + dxFraction).coerceIn(0.10f, 0.90f),
+                watermarkYFraction = (b.watermarkYFraction + dyFraction).coerceIn(0.05f, 0.95f)
             )
+            viewModelScope.launch { repo.saveBranding(updated) }
+            state.copy(branding = updated)
         }
     }
 
@@ -679,6 +743,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     processingError = null,
                     renderOutput = null,
                     savedGalleryUri = null,
+                    galleryMessage = null,
+                    shouldOpenResultScreen = false,
+                    bestSceneMs = 0L,
+                    thumbnailCaption = "",
+                    thumbnailFilePath = null,
+                    hashtagsText = "",
+                    savedThumbnailUri = null,
+                    thumbnailMessage = null,
                     hasPendingDialogueEdits = false,
                     steps = ProcessStepType.entries.map { t -> ProcessStepState(t, StepStatus.PENDING) }
                 )
@@ -914,14 +986,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
         val masterVoiceoverWav = File(workDir, "master_voiceover_full.wav")
         val seqAudioResult = withContext(Dispatchers.IO) {
-            // Sequential non-overlapping Myanmar Voiceover ONLY (pitch-preserved)
+            // Sequential non-overlapping Myanmar Voiceover ONLY (1.35x speed locked, pitch-preserved WSOLA)
             AudioPipeline.buildSequentialVoiceoverWav(
                 totalDurationMs = fullDurationMs,
                 clips = timedClips,
                 outputWavFile = masterVoiceoverWav,
                 sampleRate = 24000,
                 backgroundAudioPcm = null,
-                backgroundGain = 0.0f
+                backgroundGain = 0.0f,
+                playbackSpeed = RECAP_PLAYBACK_SPEED.toDouble()
             )
         }
         val windowByClipOrder = seqAudioResult.placedWindows.associateBy { it.segmentIndex }
@@ -942,16 +1015,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         updateStep(
             ProcessStepType.TIMELINE_CAPTION,
             StepStatus.COMPLETED,
-            "မြန်မာအသံသီးသန့် (${formatSec(seqAudioResult.totalDurationMs)}) အစီအစဉ်တကျ သွင်းပြီးပါပြီ"
+            "မြန်မာအသံသီးသန့် (${formatSec(seqAudioResult.totalDurationMs)} • ${RECAP_PLAYBACK_SPEED}x) အစီအစဉ်တကျ သွင်းပြီးပါပြီ"
         )
 
         // Step 6: SUBTITLES
         updateStep(ProcessStepType.SUBTITLES, StepStatus.IN_PROGRESS, "မြန်မာစာတန်းထိုး Timeline ချိတ်ဆက်နေသည်...")
         _uiState.update { it.copy(overallPercent = 84) }
-        updateStep(ProcessStepType.SUBTITLES, StepStatus.COMPLETED, "စာတန်းထိုး ${syncedSegments.size} ခု အသင့်ဖြစ်ပါပြီ")
+        updateStep(ProcessStepType.SUBTITLES, StepStatus.COMPLETED, "စာတန်းထိုး ${syncedSegments.size} ခု (${RECAP_PLAYBACK_SPEED}x Sync) အသင့်ဖြစ်ပါပြီ")
 
-        // Step 7: RENDER_VIDEO (9:16, 720x1280 MP4, Original Audio Removed)
-        updateStep(ProcessStepType.RENDER_VIDEO, StepStatus.IN_PROGRESS, "9:16 (720×1280) Render လုပ်နေသည် (0%)...")
+        // Step 7: RENDER_VIDEO (9:16 uncropped 720x1280 MP4 at 1.35x + AI Thumbnail & Hashtags)
+        updateStep(ProcessStepType.RENDER_VIDEO, StepStatus.IN_PROGRESS, "9:16 (720×1280 • ${RECAP_PLAYBACK_SPEED}x) Render လုပ်နေသည် (0%)...")
         val outputMp4 = File(workDir, "nt_recap_9x16_720x1280.mp4")
         val currentSnapshot = _uiState.value
         val rendered = VideoRenderer.renderFullLengthVideo(
@@ -964,28 +1037,127 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             blurConfig = currentSnapshot.blurMask,
             brandingConfig = currentSnapshot.branding,
             outputMp4File = outputMp4,
+            playbackSpeed = RECAP_PLAYBACK_SPEED,
             onProgressPercent = { renderPct ->
-                val overall = 84 + ((renderPct * 16) / 100)
+                val overall = 84 + ((renderPct * 12) / 100)
                 updateStep(
                     ProcessStepType.RENDER_VIDEO,
                     StepStatus.IN_PROGRESS,
-                    "9:16 (720×1280) Render လုပ်နေသည် ($renderPct%)"
+                    "9:16 (720×1280 • ${RECAP_PLAYBACK_SPEED}x) Render လုပ်နေသည် ($renderPct%)"
                 )
-                _uiState.update { it.copy(overallPercent = overall.coerceIn(84, 99)) }
+                _uiState.update { it.copy(overallPercent = overall.coerceIn(84, 96)) }
             }
         )
 
         updateStep(
             ProcessStepType.RENDER_VIDEO,
+            StepStatus.IN_PROGRESS,
+            "AI Thumbnail (9:16) နှင့် TikTok Hashtags ထုတ်လုပ်နေသည်..."
+        )
+        _uiState.update { it.copy(overallPercent = 97) }
+
+        val marketing = aiClients.generateStoryThumbnailAndHashtags(
+            segments = syncedSegments,
+            videoDurationMs = fullDurationMs,
+            groqApiKey = keys.groqApiKey
+        )
+        val sceneFrame = ThumbnailGenerator.extractSceneFrame(
+            context = ctx,
+            videoUri = videoUri,
+            sceneMs = marketing.bestSceneMs
+        )
+        cachedSceneFrame?.recycle()
+        cachedSceneFrame = sceneFrame
+
+        val thumbOutFile = File(workDir, "nt_recap_thumbnail_9x16.png")
+        withContext(Dispatchers.IO) {
+            ThumbnailGenerator.generateAndSaveThumbnailFile(
+                context = ctx,
+                sceneFrame = sceneFrame,
+                captionText = marketing.thumbnailCaption,
+                branding = currentSnapshot.branding,
+                outputFile = thumbOutFile
+            )
+        }
+
+        updateStep(
+            ProcessStepType.RENDER_VIDEO,
             StepStatus.COMPLETED,
-            "720×1280 MP4 ပြီးစီးပါပြီ (${formatSec(rendered.durationMs)} • ${formatMb(rendered.fileSizeBytes)})"
+            "720×1280 MP4 & 9:16 Thumbnail ပြီးစီးပါပြီ (${formatSec(rendered.durationMs)} • ${formatMb(rendered.fileSizeBytes)})"
         )
         _uiState.update {
             it.copy(
                 isProcessing = false,
                 overallPercent = 100,
-                renderOutput = rendered
+                renderOutput = rendered,
+                shouldOpenResultScreen = true,
+                bestSceneMs = marketing.bestSceneMs,
+                thumbnailCaption = marketing.thumbnailCaption,
+                thumbnailFilePath = thumbOutFile.absolutePath,
+                thumbnailVersion = it.thumbnailVersion + 1,
+                hashtagsText = marketing.hashtags,
+                savedThumbnailUri = null,
+                thumbnailMessage = null
             )
+        }
+    }
+
+    fun consumeOpenResultScreen() {
+        _uiState.update { it.copy(shouldOpenResultScreen = false) }
+    }
+
+    fun updateThumbnailCaption(newCaption: String) {
+        _uiState.update { it.copy(thumbnailCaption = newCaption, thumbnailMessage = null) }
+        val currentPath = _uiState.value.thumbnailFilePath ?: return
+        val brandingSnapshot = _uiState.value.branding
+        val frame = cachedSceneFrame ?: return
+
+        thumbnailRegenJob?.cancel()
+        thumbnailRegenJob = viewModelScope.launch {
+            val outFile = File(currentPath)
+            withContext(Dispatchers.IO) {
+                ThumbnailGenerator.generateAndSaveThumbnailFile(
+                    context = getApplication(),
+                    sceneFrame = frame,
+                    captionText = newCaption,
+                    branding = brandingSnapshot,
+                    outputFile = outFile
+                )
+            }
+            _uiState.update { it.copy(thumbnailVersion = it.thumbnailVersion + 1) }
+        }
+    }
+
+    fun updateHashtagsText(newTags: String) {
+        _uiState.update { it.copy(hashtagsText = newTags) }
+    }
+
+    fun downloadThumbnailToGallery() {
+        val path = _uiState.value.thumbnailFilePath ?: return
+        val thumbFile = File(path)
+        viewModelScope.launch {
+            _uiState.update { it.copy(isDownloadingThumbnail = true, thumbnailMessage = null) }
+            try {
+                val uri = ThumbnailGenerator.saveThumbnailToGallery(
+                    context = getApplication(),
+                    sourceImageFile = thumbFile,
+                    displayName = "NT_Recap_Thumb_${System.currentTimeMillis()}.png"
+                )
+                _uiState.update {
+                    it.copy(
+                        isDownloadingThumbnail = false,
+                        savedThumbnailUri = uri,
+                        thumbnailMessage = "9:16 Thumbnail ကို Pictures/NT Recap ထဲသို့ သိမ်းဆည်းပြီးပါပြီ!"
+                    )
+                }
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isDownloadingThumbnail = false,
+                        thumbnailMessage = "Thumbnail သိမ်းဆည်းမှု မအောင်မြင်ပါ: ${t.message}"
+                    )
+                }
+            }
         }
     }
 

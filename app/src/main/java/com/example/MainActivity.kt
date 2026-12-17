@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -16,10 +17,12 @@ import com.example.ui.StudioViewModel
 import com.example.ui.components.SettingsSheet
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.ProcessingScreen
+import com.example.ui.screens.ResultScreen
 import com.example.ui.theme.BurmaDubTheme
 
 const val ROUTE_EDITOR = "editor"
 const val ROUTE_PROCESSING = "processing"
+const val ROUTE_RESULT = "result"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,6 +37,16 @@ class MainActivity : ComponentActivity() {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val navController = rememberNavController()
 
+                LaunchedEffect(uiState.shouldOpenResultScreen) {
+                    if (uiState.shouldOpenResultScreen) {
+                        viewModel.consumeOpenResultScreen()
+                        navController.navigate(ROUTE_RESULT) {
+                            popUpTo(ROUTE_EDITOR) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    }
+                }
+
                 NavHost(
                     navController = navController,
                     startDestination = ROUTE_EDITOR
@@ -46,6 +59,9 @@ class MainActivity : ComponentActivity() {
                             onUpdateSubtitle = viewModel::updateSubtitleStyle,
                             onUpdateBlur = viewModel::updateBlurMask,
                             onUpdateBranding = viewModel::updateBranding,
+                            onLogoPicked = viewModel::selectLogoImage,
+                            onRemoveLogo = viewModel::removeLogoImage,
+                            onMoveLogoDelta = viewModel::moveLogoByDelta,
                             onMoveWatermarkDelta = viewModel::moveWatermarkByDelta,
                             onSelectSttProvider = { provider ->
                                 viewModel.updateApiKeysAndSave(
@@ -133,6 +149,20 @@ class MainActivity : ComponentActivity() {
                             onPlaySegmentAudio = viewModel::playSegmentAudio,
                             onStopAudio = viewModel::stopAudioPlayback,
                             onRerenderEditedVideo = viewModel::rerenderVideoWithEditedDialogues
+                        )
+                    }
+
+                    composable(ROUTE_RESULT) {
+                        ResultScreen(
+                            uiState = uiState,
+                            onBackToEditor = {
+                                viewModel.stopAudioPlayback()
+                                navController.popBackStack(ROUTE_EDITOR, inclusive = false)
+                            },
+                            onDownloadVideoClick = viewModel::downloadRenderedVideoToGallery,
+                            onUpdateThumbnailCaption = viewModel::updateThumbnailCaption,
+                            onDownloadThumbnailClick = viewModel::downloadThumbnailToGallery,
+                            onUpdateHashtags = viewModel::updateHashtagsText
                         )
                     }
                 }

@@ -521,9 +521,10 @@ object AudioPipeline {
     }
 
     /**
-     * Places voiceover clips strictly ONE SENTENCE AFTER ANOTHER (never overlapping) at natural 1.0x pitch.
-     * If sequential placement at 1.0x would overrun [totalDurationMs], shifts start slack earlier and uses
-     * uniform pitch-preserving WSOLA (no child/chipmunk pitch distortion) so every sentence fits cleanly.
+     * Places voiceover clips strictly ONE SENTENCE AFTER ANOTHER (never overlapping).
+     * When [playbackSpeed] > 1.0 (e.g. 1.35x recap pacing), scales output timeline, sentence timestamps,
+     * gaps, and speech speed uniformly using pitch-preserving WSOLA (no child/chipmunk pitch shift)
+     * so audio, video frames, and Burmese subtitles stay 100% locked together.
      */
     fun buildSequentialVoiceoverWav(
         totalDurationMs: Long,
@@ -532,13 +533,15 @@ object AudioPipeline {
         sampleRate: Int = 24000,
         backgroundAudioPcm: ShortArray? = null,
         backgroundGain: Float = 0.0f,
-        minGapMs: Long = 140L
+        minGapMs: Long = 140L,
+        playbackSpeed: Double = 1.0
     ): SequentialAudioResult {
-        val safeDurationMs = totalDurationMs.coerceAtLeast(1000L)
-        val totalSamples = ((safeDurationMs * sampleRate) / 1000L).toInt().coerceAtLeast(sampleRate)
+        val safeSpeed = playbackSpeed.coerceIn(0.8, 2.0)
+        val scaledDurationMs = kotlin.math.round(totalDurationMs.toDouble() / safeSpeed).toLong().coerceAtLeast(1000L)
+        val totalSamples = ((scaledDurationMs * sampleRate) / 1000L).toInt().coerceAtLeast(sampleRate)
         val mixBuffer = FloatArray(totalSamples)
 
-        if (backgroundAudioPcm != null && backgroundAudioPcm.isNotEmpty()) {
+        if (backgroundAudioPcm != null && backgroundAudioPcm.isNotEmpty() && backgroundGain > 0f) {
             val copyLen = minOf(totalSamples, backgroundAudioPcm.size)
             for (i in 0 until copyLen) {
                 mixBuffer[i] = backgroundAudioPcm[i] * backgroundGain
@@ -554,38 +557,41 @@ object AudioPipeline {
             Triple(origIdx, clip, normalized)
         }
 
-        var gapSamples = ((minGapMs * sampleRate) / 1000L).toInt().coerceAtLeast(0)
+        var gapSamples = (((minGapMs / safeSpeed).roundToInt().toLong() * sampleRate) / 1000L)
+            .toInt()
+            .coerceAtLeast(0)
 
-        // Check natural 1.0x sequential placement end sample
         var probeCursor = 0
         for (i in prepared.indices) {
             val (_, clip, pcm) = prepared[i]
-            val desiredStart = ((clip.startMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples - 1)
+            val scaledDesiredMs = kotlin.math.round(clip.startMs.toDouble() / safeSpeed).toLong()
+            val desiredStart = ((scaledDesiredMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples - 1)
             val start = if (i == 0) desiredStart else maxOf(desiredStart, probeCursor + gapSamples)
-            probeCursor = start + pcm.size
+            val baseScaledLen = (pcm.size / safeSpeed).roundToInt().coerceAtLeast(1)
+            probeCursor = start + baseScaledLen
         }
 
-        // If 1.0x sequential placement overflows video end, compute gentle pitch-preserving factor
-        var uniformTimeScale = 1.0
+        var extraOverflowScale = 1.0
         var anchorAtZero = false
         if (probeCursor > totalSamples && prepared.isNotEmpty()) {
-            gapSamples = ((70L * sampleRate) / 1000L).toInt()
-            val totalClipSamples = prepared.sumOf { it.third.size }.coerceAtLeast(1)
+            gapSamples = ((55L * sampleRate) / 1000L).toInt()
+            val totalClipSamplesAtSpeed = prepared.sumOf { (it.third.size / safeSpeed).roundToInt() }.coerceAtLeast(1)
             val totalGaps = gapSamples * (prepared.size - 1)
-            val firstDesired = ((prepared.first().second.startMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples - 1)
+            val firstDesiredMs = kotlin.math.round(prepared.first().second.startMs.toDouble() / safeSpeed).toLong()
+            val firstDesired = ((firstDesiredMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples - 1)
 
-            // Try preserving first sentence start first; only anchor earlier if total speech exceeds remaining space
             val remainingFromFirst = (totalSamples - firstDesired - totalGaps).coerceAtLeast(totalSamples / 2)
-            val rawRatioFromFirst = totalClipSamples.toDouble() / remainingFromFirst.toDouble()
+            val rawRatioFromFirst = totalClipSamplesAtSpeed.toDouble() / remainingFromFirst.toDouble()
             if (rawRatioFromFirst <= 1.15) {
-                uniformTimeScale = rawRatioFromFirst.coerceAtLeast(1.0)
+                extraOverflowScale = rawRatioFromFirst.coerceAtLeast(1.0)
             } else {
                 anchorAtZero = true
                 val fullAvailable = (totalSamples - totalGaps).coerceAtLeast(1)
-                uniformTimeScale = (totalClipSamples.toDouble() / fullAvailable.toDouble()).coerceIn(1.0, 1.25)
+                extraOverflowScale = (totalClipSamplesAtSpeed.toDouble() / fullAvailable.toDouble()).coerceIn(1.0, 1.25)
             }
         }
 
+        val combinedTimeScale = (safeSpeed * extraOverflowScale).coerceAtLeast(1.0)
         var cursorSample = 0
         val placedWindows = mutableListOf<PlacedClipWindow>()
 
@@ -593,14 +599,14 @@ object AudioPipeline {
             val (origIdx, clip, pcm) = prepared[i]
             if (pcm.isEmpty() || cursorSample >= totalSamples - 1) continue
 
+            val scaledDesiredMs = kotlin.math.round(clip.startMs.toDouble() / safeSpeed).toLong()
+            val rawDesired = ((scaledDesiredMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples - 1)
             val desiredStart = if (anchorAtZero && i == 0) {
-                minOf(((clip.startMs * sampleRate) / 1000L).toInt(), (totalSamples / 10))
+                minOf(rawDesired, totalSamples / 10)
             } else {
-                ((clip.startMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples - 1)
+                rawDesired
             }
 
-            // Guarantee strictly non-overlapping sequential placement:
-            // next sentence ALWAYS starts after previous sentence finishes + gapSamples
             val startSample = if (i == 0) {
                 desiredStart
             } else {
@@ -608,8 +614,8 @@ object AudioPipeline {
             }
             if (startSample >= totalSamples - 1) break
 
-            val scaledPcm = if (uniformTimeScale > 1.01) {
-                val targetLen = (pcm.size / uniformTimeScale).roundToInt().coerceAtLeast(1)
+            val scaledPcm = if (combinedTimeScale > 1.01) {
+                val targetLen = (pcm.size / combinedTimeScale).roundToInt().coerceAtLeast(1)
                 timeScalePreservePitch(pcm, targetLen, sampleRate)
             } else {
                 pcm
@@ -619,7 +625,6 @@ object AudioPipeline {
             val finalPcm = if (scaledPcm.size <= remainingSamples) {
                 scaledPcm
             } else {
-                // Clamp cleanly at end of video with smooth fade-out (never overlaps prior sentence)
                 val clamped = scaledPcm.copyOf(remainingSamples)
                 val fadeLen = minOf((sampleRate * 25) / 1000, clamped.size / 4)
                 for (k in 0 until fadeLen) {

@@ -15,6 +15,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -26,6 +27,7 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.example.data.BlurMaskConfig
 import com.example.data.BrandingConfig
+import com.example.data.RECAP_PLAYBACK_SPEED
 import com.example.data.SubtitleStyleConfig
 import com.example.data.TimedSegment
 import com.google.common.collect.ImmutableList
@@ -47,9 +49,9 @@ data class RenderOutput(
 object VideoRenderer {
 
     /**
-     * Renders the FULL-LENGTH 9:16 MP4 video combining the full original video (with frosted blur,
-     * time-synced Burmese subtitles, circular logo, and watermark) and the full-duration
-     * synchronized Burmese voiceover WAV track.
+     * Renders the 9:16 (720x1280) MP4 video WITHOUT cropping (Presentation.LAYOUT_SCALE_TO_FIT),
+     * sped up cleanly at [playbackSpeed] (default 1.35x) locked 1:1 with the pitch-preserved
+     * synchronized Burmese voiceover WAV and synced Burmese subtitles + circular logo.
      */
     @UnstableApi
     suspend fun renderFullLengthVideo(
@@ -62,6 +64,7 @@ object VideoRenderer {
         blurConfig: BlurMaskConfig,
         brandingConfig: BrandingConfig,
         outputMp4File: File,
+        playbackSpeed: Float = RECAP_PLAYBACK_SPEED,
         onProgressPercent: (Int) -> Unit
     ): RenderOutput = withContext(Dispatchers.Main) {
         outputMp4File.parentFile?.mkdirs()
@@ -71,8 +74,11 @@ object VideoRenderer {
         videoEffects += Presentation.createForWidthAndHeight(
             720,
             1280,
-            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+            Presentation.LAYOUT_SCALE_TO_FIT
         )
+        if (kotlin.math.abs(playbackSpeed - 1.0f) > 0.01f) {
+            videoEffects += SpeedChangeEffect(playbackSpeed)
+        }
         if (blurConfig.enabled) {
             videoEffects += FrostedBlurGlEffect(blurConfig)
         }
@@ -175,14 +181,13 @@ object VideoRenderer {
     }
 
     /**
-     * Exports the complete full-duration MP4 file into the device's Gallery (Movies/BurmaDub).
-     * Verifies all bytes are flushed before clearing IS_PENDING so the Gallery shows the full duration.
+     * Exports the complete rendered MP4 file into the device's Gallery (Movies/NT Recap).
      */
     suspend fun saveVideoToGallery(
         context: Context,
         sourceMp4File: File,
         durationMs: Long,
-        displayName: String = "BurmaDub_${System.currentTimeMillis()}.mp4"
+        displayName: String = "NT_Recap_${System.currentTimeMillis()}.mp4"
     ): Uri = withContext(Dispatchers.IO) {
         if (!sourceMp4File.exists() || sourceMp4File.length() <= 0L) {
             throw IOException("Rendered video file not found.")
@@ -196,7 +201,7 @@ object VideoRenderer {
                 put(MediaStore.Video.Media.DURATION, durationMs)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/BurmaDub")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/NT Recap")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
         }

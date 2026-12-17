@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -74,6 +75,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.BlurMaskConfig
 import com.example.data.BrandingConfig
 import com.example.data.EditorBottomTab
@@ -101,6 +104,7 @@ fun VideoPreview9x16(
     activeBottomTab: EditorBottomTab,
     highlightBlurFrame: Boolean = false,
     onPickVideoClick: () -> Unit,
+    onMoveLogoDelta: (Float, Float) -> Unit = { _, _ -> },
     onMoveWatermarkDelta: (Float, Float) -> Unit,
     maxPreviewHeight: Dp = 250.dp,
     modifier: Modifier = Modifier
@@ -224,7 +228,7 @@ fun VideoPreview9x16(
                                 PlayerView(ctx).apply {
                                     player = exoPlayer
                                     useController = false
-                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 }
                             },
                             update = { view ->
@@ -235,13 +239,13 @@ fun VideoPreview9x16(
                             modifier = Modifier.fillMaxSize()
                         )
 
-                        // 2. Translucent Frosted Original-Subtitle Blur Mask
+                        // 2. Dark Smoked Translucent Frosted Original-Subtitle Blur Mask ("အနက်အကြည် မှုန်ဝါးဝါးလေး")
                         if (blurMask.enabled) {
                             val boxW = maxWidth * blurMask.widthFraction
                             val boxH = maxHeight * blurMask.heightFraction
                             val centerYDp = (maxHeight * blurMask.verticalPositionFraction)
                                 .coerceIn(boxH / 2f, maxHeight - boxH / 2f)
-                            val frostAlpha = (0.18f + blurMask.frostIntensity * 0.34f).coerceIn(0.15f, 0.56f)
+                            val frostAlpha = (0.36f + blurMask.frostIntensity * 0.36f).coerceIn(0.28f, 0.72f)
 
                             Box(
                                 modifier = Modifier
@@ -257,22 +261,22 @@ fun VideoPreview9x16(
                                     .background(
                                         Brush.verticalGradient(
                                             colors = listOf(
-                                                Color(0xFFE2E8F0).copy(alpha = frostAlpha),
-                                                Color(0xFFCBD5E1).copy(alpha = frostAlpha * 0.85f)
+                                                Color(0xFF0A0E14).copy(alpha = frostAlpha),
+                                                Color(0xFF121822).copy(alpha = frostAlpha * 0.88f)
                                             )
                                         )
                                     )
                                     .border(
-                                        width = if (highlightBlurFrame) 1.5.dp else 0.8.dp,
-                                        color = if (highlightBlurFrame) SoftBlue else PureWhite.copy(alpha = 0.5f),
+                                        width = if (highlightBlurFrame) 1.5.dp else 0.7.dp,
+                                        color = if (highlightBlurFrame) SoftBlue else PureWhite.copy(alpha = 0.25f),
                                         shape = RoundedCornerShape(10.dp)
                                     )
                             )
                         }
 
-                        // 3. Live Burmese Subtitle Preview
+                        // 3. Compact Live Burmese Subtitle Preview
                         val sampleLine = "မင်္ဂလာပါ၊ နေ့စဉ်သုံး မြန်မာစကားနဲ့ အသံသွင်းကြည့်ရအောင်"
-                        val scaledSp = (subtitleStyle.fontSizeSp * 0.52f).coerceIn(9f, 20f).sp
+                        val scaledSp = (subtitleStyle.fontSizeSp * 0.44f).coerceIn(7.5f, 15f).sp
                         val subCenterY = maxHeight * subtitleStyle.verticalPositionFraction
                         val textStyleBase = TextStyle(
                             fontFamily = NotoSansMyanmarFamily,
@@ -307,7 +311,45 @@ fun VideoPreview9x16(
                             )
                         }
 
-                        // 4. Draggable Text Watermark ONLY ("NT Recap") — Zero Logo Image / Placeholder
+                        // 4. Draggable Circular User Logo (if uploaded)
+                        val logoUriStr = branding.logoUriString
+                        if (!logoUriStr.isNullOrBlank()) {
+                            val logoSizePx = (widthPx * branding.logoSizeFraction).coerceIn(18f, widthPx * 0.35f)
+                            val logoSizeDp = with(density) { logoSizePx.toDp() }
+                            val logoOffsetX = ((widthPx * branding.logoXFraction) - logoSizePx / 2f)
+                                .roundToInt()
+                                .coerceIn(0, (widthPx - logoSizePx).roundToInt().coerceAtLeast(0))
+                            val logoOffsetY = ((heightPx * branding.logoYFraction) - logoSizePx / 2f)
+                                .roundToInt()
+                                .coerceIn(0, (heightPx - logoSizePx).roundToInt().coerceAtLeast(0))
+
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(Uri.parse(logoUriStr))
+                                    .crossfade(false)
+                                    .build(),
+                                contentDescription = "Channel Circular Logo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .offset { IntOffset(logoOffsetX, logoOffsetY) }
+                                    .size(logoSizeDp)
+                                    .clip(CircleShape)
+                                    .border(
+                                        width = if (activeBottomTab == EditorBottomTab.WATERMARK) 1.5.dp else 1.dp,
+                                        color = if (activeBottomTab == EditorBottomTab.WATERMARK) SoftBlue else PureWhite.copy(alpha = 0.8f),
+                                        shape = CircleShape
+                                    )
+                                    .pointerInput(widthPx, heightPx) {
+                                        detectDragGestures { change, dragAmount ->
+                                            change.consume()
+                                            onMoveLogoDelta(dragAmount.x / widthPx, dragAmount.y / heightPx)
+                                        }
+                                    }
+                                    .testTag("draggable_circular_logo")
+                            )
+                        }
+
+                        // 5. Draggable Text Watermark
                         if (branding.watermarkText.isNotBlank()) {
                             val wmOffsetX = ((widthPx * branding.watermarkXFraction) - 38f)
                                 .roundToInt()

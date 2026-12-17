@@ -5,6 +5,10 @@ import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -20,6 +24,7 @@ import com.example.data.AiServiceClients
 import com.example.data.ApiKeysConfig
 import com.example.data.ApiProvidersDiagnosticsState
 import com.example.data.AudioPipeline
+import com.example.data.BrandingConfig
 import com.example.data.DialogueTtsStatus
 import com.example.data.EditorBottomTab
 import com.example.data.EditorToolTab
@@ -32,11 +37,13 @@ import com.example.data.StepStatus
 import com.example.data.SttProvider
 import com.example.data.TimedSegment
 import com.example.media.RenderOutput
+import com.example.media.ThumbnailGenerator
 import com.example.ui.StudioUiState
 import com.example.ui.StudioViewModel
 import com.example.ui.components.SettingsSheet
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.ProcessingScreen
+import com.example.ui.screens.ResultScreen
 import com.example.ui.theme.BurmaDubTheme
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -68,9 +75,16 @@ class BurmaDubEndToEndTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `editor screen shows NT Recap header, sticky 9x16 preview, bottom navigation, and removes logo upload`() {
+    @Config(qualifiers = "w412dp-h915dp-xxhdpi")
+    fun `editor screen shows NT Recap header, sticky 9x16 preview, bottom navigation, and circular logo controls`() {
         var selectedBottomTab: EditorBottomTab? = null
-        val state = StudioUiState(activeBottomTab = EditorBottomTab.WATERMARK)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val logoFile = File(context.cacheDir, "test_circle_logo.png").apply { writeBytes(ByteArray(64)) }
+        val state = StudioUiState(
+            selectedVideoUri = Uri.parse("content://media/external/video/media/42"),
+            activeBottomTab = EditorBottomTab.WATERMARK,
+            branding = BrandingConfig(logoUriString = Uri.fromFile(logoFile).toString())
+        )
 
         composeRule.setContent {
             BurmaDubTheme(darkTheme = false) {
@@ -81,6 +95,9 @@ class BurmaDubEndToEndTest {
                     onUpdateSubtitle = {},
                     onUpdateBlur = {},
                     onUpdateBranding = {},
+                    onLogoPicked = {},
+                    onRemoveLogo = {},
+                    onMoveLogoDelta = { _, _ -> },
                     onMoveWatermarkDelta = { _, _ -> },
                     onSelectSttProvider = {},
                     onSelectNaraVoice = {},
@@ -104,16 +121,14 @@ class BurmaDubEndToEndTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("brand_title").assertTextContains("NT Recap")
-        composeRule.onNodeWithTag("upload_video_dropzone").assertIsDisplayed()
         composeRule.onNodeWithTag("start_button").assertIsDisplayed()
         composeRule.onNodeWithTag("editor_bottom_nav").assertIsDisplayed()
 
-        // Logo upload & logo placeholder must be completely absent
-        composeRule.onNodeWithTag("pick_logo_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("draggable_circular_logo").assertDoesNotExist()
-
-        // Watermark text controls must be visible on WATERMARK tab
+        // Circular logo overlay & upload/remove controls must exist on preview & watermark tab
+        composeRule.onNodeWithTag("draggable_circular_logo").assertExists()
         composeRule.onNodeWithTag("watermark_settings_section").assertExists()
+        composeRule.onNodeWithTag("pick_logo_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("remove_logo_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("watermark_name_input").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("watermark_size_slider").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("watermark_alpha_slider").performScrollTo().assertIsDisplayed()
@@ -745,5 +760,121 @@ class BurmaDubEndToEndTest {
         } finally {
             server.stop(0)
         }
+    }
+
+    @Test
+    fun `parseStoryMarketingJson extracts best scene timestamp, Burmese caption, and TikTok hashtags`() {
+        val clients = AiServiceClients()
+        val segments = listOf(
+            TimedSegment(0, 1000L, 4000L, "He opened the secret door.", "သူ လျှို့ဝှက်တံခါးကို ဖွင့်လိုက်တယ်"),
+            TimedSegment(1, 5000L, 9000L, "Everything changed forever.", "အရာအားလုံး ပြောင်းလဲသွားခဲ့တယ်")
+        )
+        val rawJson = """
+            ```json
+            {
+              "best_scene_ms": 6200,
+              "thumbnail_caption": "တံခါးနောက်ကွယ်က မထင်မှတ်ထားတဲ့ အမှန်တရား",
+              "tiktok_hashtags": "#NTRecap #MovieRecap #မြန်မာဇာတ်ကား #fyp"
+            }
+            ```
+        """.trimIndent()
+
+        val parsed = clients.parseStoryMarketingJson(rawJson, 12_000L, segments)
+        assertEquals(6200L, parsed.bestSceneMs)
+        assertEquals("တံခါးနောက်ကွယ်က မထင်မှတ်ထားတဲ့ အမှန်တရား", parsed.thumbnailCaption)
+        assertTrue(parsed.hashtags.contains("#NTRecap"))
+        assertTrue(parsed.hashtags.contains("#မြန်မာဇာတ်ကား"))
+    }
+
+    @Test
+    fun `ThumbnailGenerator renders 1080x1920 9x16 PNG file with Top-Center caption`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val fallbackScene = runBlocking {
+            ThumbnailGenerator.extractSceneFrame(
+                context = context,
+                videoUri = Uri.parse("file:///nonexistent/video.mp4"),
+                sceneMs = 3000L
+            )
+        }
+        val outFile = File(context.cacheDir, "test_thumb_9x16.png")
+        ThumbnailGenerator.generateAndSaveThumbnailFile(
+            context = context,
+            sceneFrame = fallbackScene,
+            captionText = "မထင်မှတ်ထားတဲ့ ဇာတ်သိမ်း",
+            branding = BrandingConfig(watermarkText = "NT Recap"),
+            outputFile = outFile
+        )
+        assertTrue("Thumbnail PNG must exist", outFile.exists())
+        assertTrue("Thumbnail PNG must be non-empty", outFile.length() > 1000L)
+        fallbackScene.recycle()
+    }
+
+    @Test
+    fun `ResultScreen displays 9x16 video download, editable Top-Center thumbnail caption, and TikTok hashtags Copy All`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dummyMp4 = File(context.cacheDir, "result_video_30s.mp4").apply { writeBytes(ByteArray(2048)) }
+        val dummyThumb = File(context.cacheDir, "result_thumb_9x16.png").apply {
+            val scene = android.graphics.Bitmap.createBitmap(160, 90, android.graphics.Bitmap.Config.ARGB_8888)
+            ThumbnailGenerator.generateAndSaveThumbnailFile(
+                context = context,
+                sceneFrame = scene,
+                captionText = "အံ့သြစရာ ဇာတ်ကွက်",
+                branding = BrandingConfig(),
+                outputFile = this
+            )
+            scene.recycle()
+        }
+
+        var videoDownloaded = false
+        var thumbDownloaded = false
+        var editedCaption = ""
+
+        composeRule.setContent {
+            var uiState by remember {
+                mutableStateOf(
+                    StudioUiState(
+                        renderOutput = RenderOutput(
+                            outputFile = dummyMp4,
+                            durationMs = 30_000L,
+                            fileSizeBytes = 6_200_000L
+                        ),
+                        bestSceneMs = 5_000L,
+                        thumbnailCaption = "အံ့သြစရာ ဇာတ်ကွက်",
+                        thumbnailFilePath = dummyThumb.absolutePath,
+                        thumbnailVersion = 1,
+                        hashtagsText = "#NTRecap #MovieRecap #TikTokMyanmar #fyp"
+                    )
+                )
+            }
+            BurmaDubTheme(darkTheme = false) {
+                ResultScreen(
+                    uiState = uiState,
+                    onBackToEditor = {},
+                    onDownloadVideoClick = { videoDownloaded = true },
+                    onUpdateThumbnailCaption = {
+                        editedCaption = it
+                        uiState = uiState.copy(thumbnailCaption = it)
+                    },
+                    onDownloadThumbnailClick = { thumbDownloaded = true },
+                    onUpdateHashtags = { uiState = uiState.copy(hashtagsText = it) }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("result_screen_title").assertTextContains("Recap Ready")
+        composeRule.onNodeWithTag("video_download_button").performScrollTo().assertIsDisplayed().performClick()
+        assertTrue(videoDownloaded)
+
+        composeRule.onNodeWithTag("thumbnail_preview_image").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("thumbnail_caption_input").performScrollTo().performTextInput("!")
+        assertTrue("Edited caption should reflect typed input: $editedCaption", editedCaption.contains("!"))
+
+        composeRule.onNodeWithTag("thumbnail_download_button").performScrollTo().assertIsDisplayed().performClick()
+        assertTrue(thumbDownloaded)
+
+        composeRule.onNodeWithTag("tiktok_hashtags_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("copy_hashtags_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("hashtags_copied_badge").performScrollTo().assertIsDisplayed()
     }
 }

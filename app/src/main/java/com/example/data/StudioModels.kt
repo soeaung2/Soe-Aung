@@ -2,6 +2,8 @@ package com.example.data
 
 import android.graphics.Color as AndroidColor
 
+const val RECAP_PLAYBACK_SPEED = 1.35f
+
 enum class SttProvider(val displayName: String) {
     ASSEMBLY_AI("AssemblyAI"),
     GROQ_WHISPER("Groq Whisper")
@@ -77,10 +79,10 @@ data class NaraTtsDiagnosticsState(
 data class SubtitleStyleConfig(
     val textColorArgb: Int = AndroidColor.WHITE,
     val outlineColorArgb: Int = AndroidColor.BLACK,
-    val outlineWidthPx: Float = 8f,
+    val outlineWidthPx: Float = 6f,
     val verticalPositionFraction: Float = 0.78f,
     val isBold: Boolean = true,
-    val fontSizeSp: Float = 22f
+    val fontSizeSp: Float = 15f
 )
 
 data class BlurMaskConfig(
@@ -88,7 +90,7 @@ data class BlurMaskConfig(
     val verticalPositionFraction: Float = 0.85f,
     val widthFraction: Float = 0.86f,
     val heightFraction: Float = 0.10f,
-    val frostIntensity: Float = 0.42f
+    val frostIntensity: Float = 0.48f
 )
 
 data class BrandingConfig(
@@ -97,11 +99,17 @@ data class BrandingConfig(
     val logoYFraction: Float = 0.08f,
     val logoSizeFraction: Float = 0.14f,
     val watermarkText: String = "NT Recap",
-    val watermarkXFraction: Float = 0.82f,
+    val watermarkXFraction: Float = 0.80f,
     val watermarkYFraction: Float = 0.08f,
-    val watermarkSizeSp: Float = 15f,
+    val watermarkSizeSp: Float = 12f,
     val watermarkColorArgb: Int = AndroidColor.WHITE,
     val watermarkAlpha: Float = 0.85f
+)
+
+data class StoryMarketingResult(
+    val bestSceneMs: Long,
+    val thumbnailCaption: String,
+    val hashtags: String
 )
 
 enum class ProviderConnectionStatus(val label: String) {
@@ -146,9 +154,9 @@ enum class ProcessStepType(val title: String, val burmeseHint: String) {
     EXTRACT_AUDIO("Extract Audio", "အသံဖိုင် ခွဲထုတ်နေသည်"),
     TRANSCRIBE("Transcribe", "စကားပြောစာသားနှင့် စက္ကန့်မှတ်တမ်း ယူနေသည်"),
     TRANSLATE("Translate", "နေ့စဉ်သုံး မြန်မာစကားသို့ ဘာသာပြန်နေသည်"),
-    TIMELINE_CAPTION("Timeline & Caption", "Nara Mini V1 ဖြင့် အချိန်ကိုက် အသံသွင်းနေသည်"),
+    TIMELINE_CAPTION("Timeline & Caption", "Nara Mini V1 ဖြင့် 1.35x အချိန်ကိုက် အသံသွင်းနေသည်"),
     SUBTITLES("Subtitles", "မြန်မာစာတန်းထိုး အလွှာ ပြင်ဆင်နေသည်"),
-    RENDER_VIDEO("Render Video", "9:16 (720×1280) ဗီဒီယို ထုတ်လုပ်နေသည်")
+    RENDER_VIDEO("Render Video", "9:16 (720×1280 • 1.35x) ဗီဒီယို ထုတ်လုပ်နေသည်")
 }
 
 enum class StepStatus {
