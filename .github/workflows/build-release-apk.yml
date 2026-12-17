@@ -4,6 +4,15 @@ on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      version_code:
+        description: 'Integer versionCode (increment for every update: 1, 2, 3...)'
+        required: false
+        default: '1'
+      version_name:
+        description: 'Display versionName (e.g. 1.0, 1.1, 1.2)'
+        required: false
+        default: '1.0'
 
 jobs:
   build-release-apk:
@@ -42,6 +51,7 @@ jobs:
             echo "STORE_PASSWORD=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=${SECRET_KEY_PASS:-$SECRET_STORE_PASS}" >> "$GITHUB_ENV"
           else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set. Using a temporary keystore — users cannot install future versions in-place without uninstalling until you configure a fixed ANDROID_KEYSTORE_BASE64 secret."
             RAND_PASS="$(openssl rand -hex 16)"
             keytool -genkeypair -v \
               -keystore "$GITHUB_WORKSPACE/release-upload.jks" \
@@ -60,11 +70,14 @@ jobs:
           chmod +x ./gradlew
 
       - name: Build Signed Release APK
+        env:
+          APP_VERSION_CODE: ${{ inputs.version_code || '1' }}
+          APP_VERSION_NAME: ${{ inputs.version_name || '1.0' }}
         run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NT-Recap-release-apk
+          name: NT-Recap-release-apk-v${{ inputs.version_name || '1.0' }}
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

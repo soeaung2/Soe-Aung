@@ -486,19 +486,19 @@ class AiServiceClients(
         val trimmed = apiKey.trim()
         require(trimmed.isNotBlank()) { "AssemblyAI API Key ဖြည့်သွင်းပေးပါ။" }
 
-        onStatus("AssemblyAI သို့ အသံဖိုင် တင်နေသည်...")
+        onStatus("အသံဖိုင်ကို AI စနစ်သို့ ပေးပို့နေပါသည်...")
         val uploadReq = Request.Builder()
             .url("$cleanAssemblyBaseUrl${AiApiConfig.ASSEMBLY_UPLOAD_ENDPOINT}")
             .addHeader("authorization", trimmed)
             .post(audioFile.asRequestBody("application/octet-stream".toMediaType()))
             .build()
 
-        val uploadJson = executeJsonWithRetry(uploadReq, provider = "AssemblyAI", label = "AssemblyAI Upload", onRetryWait = onStatus)
+        val uploadJson = executeJsonWithRetry(uploadReq, provider = "AssemblyAI", label = "AssemblyAI Upload", maxRetries = 5, onRetryWait = onStatus)
         val uploadUrl = uploadJson.optString("upload_url").ifBlank {
             throw IOException("AssemblyAI Upload error: response missing upload_url")
         }
 
-        onStatus("AssemblyAI Universal-2 ဖြင့် စာသားနှင့် စက္ကန့် ခွဲခြမ်းစိတ်ဖြာနေသည်...")
+        onStatus("စကားပြောသံများကို AI ဖြင့် စတင်နားထောင် ခွဲခြမ်းစိတ်ဖြာနေပါသည်...")
         val transcriptBody = JSONObject().apply {
             put("audio_url", uploadUrl)
             put("speech_models", JSONArray().put(AiApiConfig.ASSEMBLY_MODEL_UNIVERSAL_2))
@@ -513,7 +513,7 @@ class AiServiceClients(
             .post(transcriptBody.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        val createJson = executeJsonWithRetry(createReq, provider = "AssemblyAI", label = "AssemblyAI Transcript Start", onRetryWait = onStatus)
+        val createJson = executeJsonWithRetry(createReq, provider = "AssemblyAI", label = "AssemblyAI Transcript Start", maxRetries = 5, onRetryWait = onStatus)
         val transcriptId = createJson.optString("id").ifBlank {
             throw IOException("AssemblyAI Transcript Start error: missing job id")
         }
@@ -527,7 +527,7 @@ class AiServiceClients(
                 .addHeader("authorization", trimmed)
                 .get()
                 .build()
-            val pollJson = executeJsonWithRetry(pollReq, provider = "AssemblyAI", label = "AssemblyAI Poll", onRetryWait = onStatus)
+            val pollJson = executeJsonWithRetry(pollReq, provider = "AssemblyAI", label = "AssemblyAI Poll", maxRetries = 5, onRetryWait = onStatus)
             when (val status = pollJson.optString("status")) {
                 "completed" -> {
                     resultJson = pollJson
@@ -535,7 +535,13 @@ class AiServiceClients(
                 }
                 "error" -> throw IOException("AssemblyAI Error: ${pollJson.optString("error", "Unknown error")}")
                 else -> {
-                    if (attempt % 2 == 0) onStatus("AssemblyAI ($transcriptId): $status...")
+                    if (attempt % 2 == 0) {
+                        val friendlyMsg = when (status) {
+                            "queued" -> "စကားသံများကို စတင်နားထောင်ရန် အလှည့်စောင့်နေပါသည်..."
+                            else -> "စကားပြောသံများကို AI ဖြင့် တိကျစွာ စာသားပြောင်းနေပါသည်..."
+                        }
+                        onStatus(friendlyMsg)
+                    }
                     val pollDelayMs = if (attempt < 15) 1100L else 1800L
                     delay(pollDelayMs)
                 }
@@ -1184,7 +1190,7 @@ class AiServiceClients(
         var attempt = 0
         while (true) {
             var retryDelayMs: Long? = null
-            var retryLabel: String? = null
+            var retryCode = 0
 
             client.newCall(request).execute().use { resp ->
                 val raw = resp.body?.string() ?: ""
@@ -1202,7 +1208,7 @@ class AiServiceClients(
                     } else {
                         ((attempt + 1) * 3000L).coerceAtMost(15_000L)
                     }
-                    retryLabel = "$label (HTTP ${resp.code})"
+                    retryCode = resp.code
                 } else {
                     throw buildClassifiedHttpException(
                         provider = provider,
@@ -1216,7 +1222,12 @@ class AiServiceClients(
             if (retryDelayMs != null) {
                 attempt++
                 val sec = (retryDelayMs / 1000L).coerceAtLeast(1L)
-                onRetryWait("${retryLabel ?: label} — ${sec}s စောင့်ပြီး ပြန်စမ်းနေသည် ($attempt/$maxRetries)...")
+                val friendlyWaitReason = if (retryCode == 429) {
+                    "လက်ရှိတွင် AI Server အသုံးပြုသူများပြားနေ၍ အလှည့်ကျ စောင့်ဆိုင်းပေးနေပါသည် — ${sec}s အတွင်း အလိုအလျောက် ဆက်လက်လုပ်ဆောင်ပါမည် ($attempt/$maxRetries)..."
+                } else {
+                    "AI Server ခေတ္တပြန်လည်ချိတ်ဆက်နေပါသည် — ${sec}s အတွင်း အလိုအလျောက် ပြန်စမ်းပေးပါမည် ($attempt/$maxRetries)..."
+                }
+                onRetryWait(friendlyWaitReason)
                 delay(retryDelayMs)
             }
         }

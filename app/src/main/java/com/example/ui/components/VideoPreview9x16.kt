@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import androidx.annotation.OptIn
@@ -43,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -89,8 +92,10 @@ import com.example.ui.theme.MutedGray
 import com.example.ui.theme.NotoSansMyanmarFamily
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SoftBlue
-import com.example.ui.theme.SoftSkyBlue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
@@ -112,6 +117,32 @@ fun VideoPreview9x16(
     val context = LocalContext.current
     var isPlaying by remember { mutableStateOf(false) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
+    var videoAspectRatio by remember(videoUri) { mutableFloatStateOf(9f / 16f) }
+
+    LaunchedEffect(videoUri) {
+        if (videoUri != null) {
+            val detected = withContext(Dispatchers.IO) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, videoUri)
+                    val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toFloatOrNull() ?: 0f
+                    val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toFloatOrNull() ?: 0f
+                    val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    if (w > 0f && h > 0f) {
+                        val (effW, effH) = if (rot == 90 || rot == 270) h to w else w to h
+                        (effW / effH).coerceIn(0.45f, 2.0f)
+                    } else null
+                } catch (_: Throwable) {
+                    null
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }
+            if (detected != null) {
+                videoAspectRatio = detected
+            }
+        }
+    }
 
     val exoPlayer = remember(videoUri) {
         if (videoUri != null) {
@@ -124,7 +155,19 @@ fun VideoPreview9x16(
     }
 
     DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    val ratio = (videoSize.width.toFloat() / videoSize.height.toFloat()).coerceIn(0.45f, 2.0f)
+                    if (abs(ratio - videoAspectRatio) > 0.02f) {
+                        videoAspectRatio = ratio
+                    }
+                }
+            }
+        }
+        exoPlayer?.addListener(listener)
         onDispose {
+            exoPlayer?.removeListener(listener)
             exoPlayer?.release()
         }
     }
@@ -136,98 +179,103 @@ fun VideoPreview9x16(
         }
     }
 
-    Surface(
+    Column(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = SoftSkyBlue,
-        border = BorderStroke(1.dp, CardBorderBlue),
-        shadowElevation = 2.dp
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            // Sticky 9:16 Video Frame sized responsively so controls below remain comfortable
-            val frameWidth = (maxPreviewHeight * (9f / 16f)).coerceIn(76.dp, 160.dp)
-
+        if (videoUri == null || exoPlayer == null) {
+            val dropzoneWidth = (maxPreviewHeight * (9f / 16f)).coerceIn(96.dp, 180.dp)
             Surface(
                 modifier = Modifier
-                    .width(frameWidth)
+                    .width(dropzoneWidth)
                     .aspectRatio(9f / 16f),
                 shape = RoundedCornerShape(16.dp),
-                color = if (videoUri == null) PureWhite else Color(0xFF0E1726),
+                color = PureWhite,
                 border = BorderStroke(1.dp, CardBorderBlue),
                 shadowElevation = 1.dp
             ) {
-                if (videoUri == null || exoPlayer == null) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clickable(onClick = onPickVideoClick)
-                            .padding(12.dp)
-                            .testTag("upload_video_dropzone"),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(onClick = onPickVideoClick)
+                        .padding(12.dp)
+                        .testTag("upload_video_dropzone"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = LightBlue,
+                        modifier = Modifier.size(46.dp)
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = LightBlue,
-                            modifier = Modifier.size(46.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.VideoLibrary,
-                                    contentDescription = "Upload Video",
-                                    tint = SoftBlue,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "9:16 Video Upload",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = DarkNavy,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Upload တင်ပြီး Live ကြည့်ရှုပါ",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MutedGray,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Button(
-                            onClick = onPickVideoClick,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = SoftBlue,
-                                contentColor = PureWhite
-                            ),
-                            modifier = Modifier.testTag("upload_video_button")
-                        ) {
-                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("ရွေးချယ်ရန်", style = MaterialTheme.typography.bodySmall, color = PureWhite)
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.VideoLibrary,
+                                contentDescription = "Upload Video",
+                                tint = SoftBlue,
+                                modifier = Modifier.size(24.dp)
+                            )
                         }
                     }
-                } else {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "9:16 Video Upload",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = DarkNavy,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Upload တင်ပြီး Live ကြည့်ရှုပါ",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedGray,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = onPickVideoClick,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SoftBlue,
+                            contentColor = PureWhite
+                        ),
+                        modifier = Modifier.testTag("upload_video_button")
+                    ) {
+                        Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("ရွေးချယ်ရန်", style = MaterialTheme.typography.bodySmall, color = PureWhite)
+                    }
+                }
+            }
+        } else {
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                val clampedRatio = videoAspectRatio.coerceIn(0.45f, 2.0f)
+                val targetW = (maxPreviewHeight * clampedRatio).coerceAtMost(maxWidth)
+                val targetH = (targetW / clampedRatio).coerceAtMost(maxPreviewHeight)
+
+                Surface(
+                    modifier = Modifier.size(width = targetW, height = targetH),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Black,
+                    shadowElevation = 2.dp
+                ) {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val density = LocalDensity.current
                         val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
                         val heightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
-                        // 1. Video Layer
+                        // 1. Original-Aspect Video Layer (zero side boxes)
                         AndroidView(
                             factory = { ctx ->
                                 PlayerView(ctx).apply {
                                     player = exoPlayer
                                     useController = false
+                                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 }
                             },
@@ -390,7 +438,13 @@ fun VideoPreview9x16(
                             }
                         }
 
-                        // 5. Crisp 9:16 Aspect & Duration Pill
+                        // 5. Crisp Original Aspect & Duration Pill
+                        val aspectBadge = when {
+                            videoAspectRatio < 0.65f -> "9:16"
+                            videoAspectRatio < 0.90f -> "3:4"
+                            videoAspectRatio <= 1.12f -> "1:1"
+                            else -> "16:9"
+                        }
                         Surface(
                             color = DarkNavy.copy(alpha = 0.72f),
                             shape = RoundedCornerShape(99.dp),
@@ -399,7 +453,7 @@ fun VideoPreview9x16(
                                 .padding(6.dp)
                         ) {
                             Text(
-                                text = "9:16 • ${formatMs(videoDurationMs)}",
+                                text = "$aspectBadge • ${formatMs(videoDurationMs)}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                                 color = PureWhite,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -408,9 +462,10 @@ fun VideoPreview9x16(
                     }
                 }
             }
+        }
 
-            // Compact Preview Controls: Play/Pause, Timeline Slider & Duration
-            if (videoUri != null && exoPlayer != null) {
+        // Compact Preview Controls: Play/Pause, Timeline Slider & Duration
+        if (videoUri != null && exoPlayer != null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = PureWhite,
@@ -471,7 +526,6 @@ fun VideoPreview9x16(
                 }
             }
         }
-    }
 }
 
 private fun formatMs(ms: Long): String {

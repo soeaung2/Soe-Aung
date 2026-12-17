@@ -757,6 +757,18 @@ class BurmaDubEndToEndTest {
             assertEquals(1, speechModels.length())
             assertEquals(AiApiConfig.ASSEMBLY_MODEL_UNIVERSAL_2, speechModels.getString(0))
             assertTrue("429 Retry-After retry should have occurred", pollCount >= 2)
+
+            pollCount = 0
+            val sampleAudio = File(context.cacheDir, "friendly_429_test.wav").apply { writeBytes(ByteArray(256)) }
+            val statuses = mutableListOf<String>()
+            clients.transcribeWithAssemblyAi(
+                audioFile = sampleAudio,
+                apiKey = "aai_raw_key_999",
+                speakerDiarization = false,
+                onStatus = { msg -> statuses.add(msg) }
+            )
+            assertTrue("Wait reason must reassure user without raw HTTP 429", statuses.none { it.contains("HTTP 429") })
+            assertTrue("Wait reason must mention friendly AI Server queue", statuses.any { it.contains("AI Server") })
         } finally {
             server.stop(0)
         }

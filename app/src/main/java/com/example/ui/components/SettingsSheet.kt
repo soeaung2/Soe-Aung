@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.ApiKeysConfig
 import com.example.data.ApiProvidersDiagnosticsState
 import com.example.data.NaraTtsDiagnosticsState
@@ -91,7 +92,7 @@ fun SettingsSheet(
                             color = DarkNavy
                         )
                         Text(
-                            text = "Groq API, AssemblyAI နှင့် Nara Mini V1 TTS",
+                            text = "Groq, AssemblyAI, Nara TTS • v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                             style = MaterialTheme.typography.bodySmall,
                             color = MutedGray
                         )
