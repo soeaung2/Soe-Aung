@@ -877,4 +877,71 @@ class BurmaDubEndToEndTest {
         composeRule.onNodeWithTag("copy_hashtags_button").performScrollTo().performClick()
         composeRule.onNodeWithTag("hashtags_copied_badge").performScrollTo().assertIsDisplayed()
     }
+
+    @Test
+    fun `deduplicateAndStabilizeSegments removes consecutive repeats and fixes overlapping timestamps`() {
+        val clients = AiServiceClients()
+        val raw = listOf(
+            TimedSegment(0, 1000L, 3500L, "He ran away.", ""),
+            TimedSegment(1, 2000L, 3600L, "He ran away!", ""),
+            TimedSegment(2, 3200L, 5000L, "Then he hid inside.", "")
+        )
+        val stabilized = clients.deduplicateAndStabilizeSegments(raw)
+        assertEquals(2, stabilized.size)
+        assertEquals("He ran away.", stabilized[0].originalText)
+        assertEquals("Then he hid inside.", stabilized[1].originalText)
+        assertTrue(
+            "Second segment must start strictly after first (${stabilized[0].endMs} <= ${stabilized[1].startMs})",
+            stabilized[1].startMs >= stabilized[0].endMs + 20L
+        )
+    }
+
+    @Test
+    fun `normalizeBurmeseScript fixes calques, repeated sentences, and Myanmar punctuation`() {
+        val clients = AiServiceClients()
+        val raw = "သူမ ကိုယ်ဝန်ထမ်း နေခဲ့တယ် ။ သူမ ကိုယ်ဝန်ထမ်း နေခဲ့တယ် ။"
+        val clean = clients.normalizeBurmeseScript(raw)
+        assertEquals("သူမ ကိုယ်ဝန်ဆောင် နေခဲ့တယ်။", clean)
+    }
+
+    @Test
+    fun `RECAP_PLAYBACK_SPEED is restored to normal 1_0x and 9x16 Thumbnail outputs exact 1080x1920 for portrait and landscape`() {
+        assertEquals(1.0f, com.example.data.RECAP_PLAYBACK_SPEED, 0.001f)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        val portraitScene = android.graphics.Bitmap.createBitmap(540, 960, android.graphics.Bitmap.Config.ARGB_8888).apply {
+            eraseColor(AndroidColor.rgb(65, 135, 195))
+        }
+        val portraitOut = File(context.cacheDir, "portrait_thumb_9x16.png")
+        ThumbnailGenerator.generateAndSaveThumbnailFile(
+            context = context,
+            sceneFrame = portraitScene,
+            captionText = "မထင်မှတ်ထားတဲ့ ဇာတ်သိမ်း",
+            branding = BrandingConfig(watermarkText = "NT Recap"),
+            outputFile = portraitOut
+        )
+        assertTrue(portraitOut.exists() && portraitOut.length() > 1000L)
+
+        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(portraitOut.absolutePath, opts)
+        assertEquals(1080, opts.outWidth)
+        assertEquals(1920, opts.outHeight)
+        portraitScene.recycle()
+
+        val landscapeScene = android.graphics.Bitmap.createBitmap(1280, 720, android.graphics.Bitmap.Config.ARGB_8888).apply {
+            eraseColor(AndroidColor.rgb(90, 145, 200))
+        }
+        val renderedLandscape = ThumbnailGenerator.renderThumbnail9x16Bitmap(
+            context = context,
+            sceneFrame = landscapeScene,
+            captionText = "အံ့သြစရာ အလှည့်အပြောင်း",
+            branding = BrandingConfig(watermarkText = "NT Recap"),
+            width = 1080,
+            height = 1920
+        )
+        assertEquals(1080, renderedLandscape.width)
+        assertEquals(1920, renderedLandscape.height)
+        landscapeScene.recycle()
+        renderedLandscape.recycle()
+    }
 }

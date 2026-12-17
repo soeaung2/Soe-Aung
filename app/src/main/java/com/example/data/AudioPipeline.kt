@@ -533,7 +533,7 @@ object AudioPipeline {
         sampleRate: Int = 24000,
         backgroundAudioPcm: ShortArray? = null,
         backgroundGain: Float = 0.0f,
-        minGapMs: Long = 140L,
+        minGapMs: Long = 180L,
         playbackSpeed: Double = 1.0
     ): SequentialAudioResult {
         val safeSpeed = playbackSpeed.coerceIn(0.8, 2.0)
@@ -574,7 +574,7 @@ object AudioPipeline {
         var extraOverflowScale = 1.0
         var anchorAtZero = false
         if (probeCursor > totalSamples && prepared.isNotEmpty()) {
-            gapSamples = ((55L * sampleRate) / 1000L).toInt()
+            gapSamples = ((90L * sampleRate) / 1000L).toInt()
             val totalClipSamplesAtSpeed = prepared.sumOf { (it.third.size / safeSpeed).roundToInt() }.coerceAtLeast(1)
             val totalGaps = gapSamples * (prepared.size - 1)
             val firstDesiredMs = kotlin.math.round(prepared.first().second.startMs.toDouble() / safeSpeed).toLong()
@@ -587,7 +587,7 @@ object AudioPipeline {
             } else {
                 anchorAtZero = true
                 val fullAvailable = (totalSamples - totalGaps).coerceAtLeast(1)
-                extraOverflowScale = (totalClipSamplesAtSpeed.toDouble() / fullAvailable.toDouble()).coerceIn(1.0, 1.25)
+                extraOverflowScale = (totalClipSamplesAtSpeed.toDouble() / fullAvailable.toDouble()).coerceIn(1.0, MAX_NATURAL_SPEED)
             }
         }
 
@@ -614,7 +614,7 @@ object AudioPipeline {
             }
             if (startSample >= totalSamples - 1) break
 
-            val scaledPcm = if (combinedTimeScale > 1.01) {
+            val scaledPcm = if (combinedTimeScale > 1.03) {
                 val targetLen = (pcm.size / combinedTimeScale).roundToInt().coerceAtLeast(1)
                 timeScalePreservePitch(pcm, targetLen, sampleRate)
             } else {

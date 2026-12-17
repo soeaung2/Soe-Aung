@@ -157,7 +157,7 @@ fun EditorScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -279,17 +279,17 @@ fun EditorScreen(
                 .padding(innerPadding)
                 .imePadding()
         ) {
-            // Responsive Sticky 9:16 Preview Height: keeps top preview sticky without squeezing controls
+            // Responsive Sticky 9:16 Preview Height: ultra-compact so tool controls need minimal scrolling
             val stickyPreviewHeight = if (uiState.selectedVideoUri != null) {
-                (maxHeight * 0.28f).coerceIn(104.dp, 220.dp)
+                (maxHeight * 0.24f).coerceIn(96.dp, 192.dp)
             } else {
-                (maxHeight * 0.32f).coerceIn(120.dp, 236.dp)
+                (maxHeight * 0.29f).coerceIn(112.dp, 212.dp)
             }
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Column(
@@ -298,7 +298,7 @@ fun EditorScreen(
                         .fillMaxWidth()
                         .fillMaxSize()
                 ) {
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     // STICKY 9:16 Video Preview & Action Controls (Pinned at Top)
                     VideoPreview9x16(
@@ -319,7 +319,7 @@ fun EditorScreen(
                         maxPreviewHeight = stickyPreviewHeight
                     )
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     // Compact Primary Action Bar (Upload/Change Video + Start Dubbing)
                     Row(
@@ -390,7 +390,7 @@ fun EditorScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     // Scrollable Tab Content Area (Never overlaps sticky preview or bottom navigation)
                     Column(
@@ -398,7 +398,7 @@ fun EditorScreen(
                             .weight(1f)
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         when (uiState.activeBottomTab) {
                             EditorBottomTab.SUBTITLES -> {

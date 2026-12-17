@@ -94,61 +94,74 @@ object ThumbnailGenerator {
         val w = width.toFloat()
         val h = height.toFloat()
 
-        // 1. Dark cinema background
-        val bgPaint = Paint().apply {
-            shader = LinearGradient(
-                0f, 0f, 0f, h,
-                intArrayOf(Color.parseColor("#070B12"), Color.parseColor("#101926"), Color.parseColor("#070B12")),
-                null,
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, 0f, w, h, bgPaint)
-
-        // Subtle tinted backdrop from scene frame scaled & darkened
         val fw = sceneFrame.width.toFloat().coerceAtLeast(1f)
         val fh = sceneFrame.height.toFloat().coerceAtLeast(1f)
-        val bgScale = maxOf(w / fw, h / fh)
-        val bgDrawW = fw * bgScale
-        val bgDrawH = fh * bgScale
-        val bgLeft = (w - bgDrawW) / 2f
-        val bgTop = (h - bgDrawH) / 2f
-        val dimBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            alpha = 55
+        val aspectRatio = fw / fh
+
+        // 1. Full 9:16 (1080x1920) Scene Rendering — zero oversized black box around frame
+        if (aspectRatio <= 0.90f) {
+            // Portrait / vertical source: fill 9:16 edge-to-edge cleanly
+            val fullScale = maxOf(w / fw, h / fh)
+            val drawW = fw * fullScale
+            val drawH = fh * fullScale
+            val left = (w - drawW) / 2f
+            val top = (h - drawH) / 2f
+            canvas.drawBitmap(
+                sceneFrame,
+                null,
+                RectF(left, top, left + drawW, top + drawH),
+                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            )
+        } else {
+            // Wide landscape source: soft atmospheric full-bleed backdrop + full-width sharp scene
+            val bgScale = maxOf(w / fw, h / fh)
+            val bgDrawW = fw * bgScale
+            val bgDrawH = fh * bgScale
+            val bgLeft = (w - bgDrawW) / 2f
+            val bgTop = (h - bgDrawH) / 2f
+            canvas.drawBitmap(
+                sceneFrame,
+                null,
+                RectF(bgLeft, bgTop, bgLeft + bgDrawW, bgTop + bgDrawH),
+                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            )
+            // Soft dim veil over backdrop only (subtle, never opaque black)
+            canvas.drawColor(Color.argb(95, 8, 12, 20))
+
+            val fgScale = w / fw
+            val fgW = w
+            val fgH = (fh * fgScale).coerceAtMost(h * 0.72f)
+            val fgTop = ((h * 0.54f) - fgH / 2f).coerceIn(h * 0.16f, h - fgH - 32f)
+            canvas.drawBitmap(
+                sceneFrame,
+                null,
+                RectF(0f, fgTop, fgW, fgTop + fgH),
+                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            )
         }
-        canvas.drawBitmap(
-            sceneFrame,
-            null,
-            RectF(bgLeft, bgTop, bgLeft + bgDrawW, bgTop + bgDrawH),
-            dimBitmapPaint
-        )
 
-        // 2. Main uncropped scene frame fitted inside 9:16
-        val fitScale = minOf(w / fw, (h * 0.66f) / fh)
-        val drawW = fw * fitScale
-        val drawH = fh * fitScale
-        val left = (w - drawW) / 2f
-        val top = ((h * 0.56f) - drawH / 2f).coerceIn(h * 0.16f, h - drawH - 40f)
-        val sceneRect = RectF(left, top, left + drawW, top + drawH)
-        canvas.drawBitmap(
-            sceneFrame,
-            null,
-            sceneRect,
-            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        )
-
-        // 3. Top dark scrim so Top-Center caption is always crisp & high contrast
+        // 2. Soft, subtle ("မှိန်မှိန်လေး") top & bottom scrim so Top-Center caption pops cleanly
         val topScrimPaint = Paint().apply {
             shader = LinearGradient(
-                0f, 0f, 0f, h * 0.34f,
-                intArrayOf(Color.argb(235, 6, 10, 18), Color.argb(175, 8, 13, 22), Color.TRANSPARENT),
+                0f, 0f, 0f, h * 0.24f,
+                intArrayOf(Color.argb(115, 6, 10, 18), Color.argb(45, 6, 10, 18), Color.TRANSPARENT),
                 null,
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawRect(0f, 0f, w, h * 0.34f, topScrimPaint)
+        canvas.drawRect(0f, 0f, w, h * 0.24f, topScrimPaint)
 
-        // 4. Top-Center ("ပုံထိပ်အလယ်") Burmese Caption
+        val bottomScrimPaint = Paint().apply {
+            shader = LinearGradient(
+                0f, h * 0.86f, 0f, h,
+                intArrayOf(Color.TRANSPARENT, Color.argb(85, 6, 10, 18)),
+                null,
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, h * 0.86f, w, h, bottomScrimPaint)
+
+        // 3. Top-Center ("ပုံထိပ်အလယ်") Burmese Caption
         val cleanCaption = captionText.trim()
         val myanmarTypeface = runCatching { ResourcesCompat.getFont(context, R.font.noto_sans_myanmar) }.getOrNull()
             ?: Typeface.DEFAULT

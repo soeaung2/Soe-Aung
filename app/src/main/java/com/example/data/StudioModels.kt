@@ -2,7 +2,7 @@ package com.example.data
 
 import android.graphics.Color as AndroidColor
 
-const val RECAP_PLAYBACK_SPEED = 1.35f
+const val RECAP_PLAYBACK_SPEED = 1.0f
 
 enum class SttProvider(val displayName: String) {
     ASSEMBLY_AI("AssemblyAI"),
@@ -23,7 +23,7 @@ enum class NaraVoice(val voiceId: String, val displayName: String) {
 data class ApiKeysConfig(
     val groqApiKey: String = "",
     val assemblyAiApiKey: String = "",
-    val assemblySpeakerDiarization: Boolean = true,
+    val assemblySpeakerDiarization: Boolean = false,
     val naraGradioUrl: String = DEFAULT_NARA_GRADIO_URL,
     val naraHfToken: String = "",
     val naraNormalizeNumbers: Boolean = true,
@@ -154,9 +154,9 @@ enum class ProcessStepType(val title: String, val burmeseHint: String) {
     EXTRACT_AUDIO("Extract Audio", "အသံဖိုင် ခွဲထုတ်နေသည်"),
     TRANSCRIBE("Transcribe", "စကားပြောစာသားနှင့် စက္ကန့်မှတ်တမ်း ယူနေသည်"),
     TRANSLATE("Translate", "နေ့စဉ်သုံး မြန်မာစကားသို့ ဘာသာပြန်နေသည်"),
-    TIMELINE_CAPTION("Timeline & Caption", "Nara Mini V1 ဖြင့် 1.35x အချိန်ကိုက် အသံသွင်းနေသည်"),
+    TIMELINE_CAPTION("Timeline & Caption", "Nara Mini V1 ဖြင့် အချိန်ကိုက် အသံသွင်းနေသည်"),
     SUBTITLES("Subtitles", "မြန်မာစာတန်းထိုး အလွှာ ပြင်ဆင်နေသည်"),
-    RENDER_VIDEO("Render Video", "9:16 (720×1280 • 1.35x) ဗီဒီယို ထုတ်လုပ်နေသည်")
+    RENDER_VIDEO("Render Video", "9:16 (720×1280) ဗီဒီယို ထုတ်လုပ်နေသည်")
 }
 
 enum class StepStatus {

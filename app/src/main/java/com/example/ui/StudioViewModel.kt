@@ -986,7 +986,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
         val masterVoiceoverWav = File(workDir, "master_voiceover_full.wav")
         val seqAudioResult = withContext(Dispatchers.IO) {
-            // Sequential non-overlapping Myanmar Voiceover ONLY (1.35x speed locked, pitch-preserved WSOLA)
+            // Sequential non-overlapping Myanmar Voiceover ONLY (natural 1.0x timing, pitch-preserved)
             AudioPipeline.buildSequentialVoiceoverWav(
                 totalDurationMs = fullDurationMs,
                 clips = timedClips,
@@ -994,15 +994,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 sampleRate = 24000,
                 backgroundAudioPcm = null,
                 backgroundGain = 0.0f,
+                minGapMs = 180L,
                 playbackSpeed = RECAP_PLAYBACK_SPEED.toDouble()
             )
         }
         val windowByClipOrder = seqAudioResult.placedWindows.associateBy { it.segmentIndex }
-        val syncedSegments = dubbedSegments.mapIndexed { idx, seg ->
+        val syncedSegments = dubbedSegments.mapIndexedNotNull { idx, seg ->
             val placed = windowByClipOrder[idx]
-            if (placed != null) {
-                seg.copy(startMs = placed.actualStartMs, endMs = placed.actualEndMs)
-            } else seg
+            placed?.let {
+                seg.copy(index = idx, startMs = it.actualStartMs, endMs = it.actualEndMs)
+            }
         }
 
         _uiState.update {
@@ -1015,16 +1016,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         updateStep(
             ProcessStepType.TIMELINE_CAPTION,
             StepStatus.COMPLETED,
-            "မြန်မာအသံသီးသန့် (${formatSec(seqAudioResult.totalDurationMs)} • ${RECAP_PLAYBACK_SPEED}x) အစီအစဉ်တကျ သွင်းပြီးပါပြီ"
+            "မြန်မာအသံသီးသန့် (${formatSec(seqAudioResult.totalDurationMs)}) အစီအစဉ်တကျ သွင်းပြီးပါပြီ"
         )
 
         // Step 6: SUBTITLES
         updateStep(ProcessStepType.SUBTITLES, StepStatus.IN_PROGRESS, "မြန်မာစာတန်းထိုး Timeline ချိတ်ဆက်နေသည်...")
         _uiState.update { it.copy(overallPercent = 84) }
-        updateStep(ProcessStepType.SUBTITLES, StepStatus.COMPLETED, "စာတန်းထိုး ${syncedSegments.size} ခု (${RECAP_PLAYBACK_SPEED}x Sync) အသင့်ဖြစ်ပါပြီ")
+        updateStep(ProcessStepType.SUBTITLES, StepStatus.COMPLETED, "စာတန်းထိုး ${syncedSegments.size} ခု အသင့်ဖြစ်ပါပြီ")
 
-        // Step 7: RENDER_VIDEO (9:16 uncropped 720x1280 MP4 at 1.35x + AI Thumbnail & Hashtags)
-        updateStep(ProcessStepType.RENDER_VIDEO, StepStatus.IN_PROGRESS, "9:16 (720×1280 • ${RECAP_PLAYBACK_SPEED}x) Render လုပ်နေသည် (0%)...")
+        // Step 7: RENDER_VIDEO (9:16 uncropped 720x1280 MP4 + AI Thumbnail & Hashtags)
+        updateStep(ProcessStepType.RENDER_VIDEO, StepStatus.IN_PROGRESS, "9:16 (720×1280) Render လုပ်နေသည် (0%)...")
         val outputMp4 = File(workDir, "nt_recap_9x16_720x1280.mp4")
         val currentSnapshot = _uiState.value
         val rendered = VideoRenderer.renderFullLengthVideo(
@@ -1043,7 +1044,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 updateStep(
                     ProcessStepType.RENDER_VIDEO,
                     StepStatus.IN_PROGRESS,
-                    "9:16 (720×1280 • ${RECAP_PLAYBACK_SPEED}x) Render လုပ်နေသည် ($renderPct%)"
+                    "9:16 (720×1280) Render လုပ်နေသည် ($renderPct%)"
                 )
                 _uiState.update { it.copy(overallPercent = overall.coerceIn(84, 96)) }
             }

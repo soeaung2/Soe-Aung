@@ -146,12 +146,12 @@ fun VideoPreview9x16(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             // Sticky 9:16 Video Frame sized responsively so controls below remain comfortable
-            val frameWidth = (maxPreviewHeight * (9f / 16f)).coerceIn(84.dp, 175.dp)
+            val frameWidth = (maxPreviewHeight * (9f / 16f)).coerceIn(76.dp, 160.dp)
 
             Surface(
                 modifier = Modifier
@@ -412,7 +412,7 @@ fun VideoPreview9x16(
             // Compact Preview Controls: Play/Pause, Timeline Slider & Duration
             if (videoUri != null && exoPlayer != null) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = PureWhite,
                     border = BorderStroke(1.dp, CardBorderBlue),
                     modifier = Modifier.fillMaxWidth()
@@ -420,7 +420,7 @@ fun VideoPreview9x16(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .padding(horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
@@ -438,7 +438,8 @@ fun VideoPreview9x16(
                             Icon(
                                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = if (isPlaying) "Pause" else "Play",
-                                tint = SoftBlue
+                                tint = SoftBlue,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                         Slider(
@@ -457,10 +458,10 @@ fun VideoPreview9x16(
                                 .weight(1f)
                                 .testTag("preview_timeline_slider")
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "${formatMs(currentPosMs)} / ${formatMs(videoDurationMs)}",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelSmall,
                             color = MutedGray,
                             modifier = Modifier
                                 .padding(end = 6.dp)

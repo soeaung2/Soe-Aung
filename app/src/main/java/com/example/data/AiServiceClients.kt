@@ -518,10 +518,10 @@ class AiServiceClients(
             throw IOException("AssemblyAI Transcript Start error: missing job id")
         }
 
-        delay(1800)
+        delay(700)
 
         var resultJson: JSONObject? = null
-        repeat(120) { attempt ->
+        repeat(140) { attempt ->
             val pollReq = Request.Builder()
                 .url("$cleanAssemblyBaseUrl${AiApiConfig.ASSEMBLY_TRANSCRIPT_ENDPOINT}/$transcriptId")
                 .addHeader("authorization", trimmed)
@@ -536,7 +536,7 @@ class AiServiceClients(
                 "error" -> throw IOException("AssemblyAI Error: ${pollJson.optString("error", "Unknown error")}")
                 else -> {
                     if (attempt % 2 == 0) onStatus("AssemblyAI ($transcriptId): $status...")
-                    val pollDelayMs = if (attempt < 8) 2400L else 3600L
+                    val pollDelayMs = if (attempt < 15) 1100L else 1800L
                     delay(pollDelayMs)
                 }
             }
@@ -575,7 +575,7 @@ class AiServiceClients(
             }
         }
 
-        if (segments.isNotEmpty()) return splitLongSegments(segments)
+        if (segments.isNotEmpty()) return deduplicateAndStabilizeSegments(splitLongSegments(segments))
 
         val words = json.optJSONArray("words")
         if (words != null && words.length() > 0) {
@@ -624,7 +624,7 @@ class AiServiceClients(
                 segments += TimedSegment(0, 0L, 4000L, fullText, speaker = "Speaker A", detectedLanguage = detectedLang)
             }
         }
-        return segments
+        return deduplicateAndStabilizeSegments(segments)
     }
 
     /**
@@ -700,7 +700,34 @@ class AiServiceClients(
                 segments += TimedSegment(0, 0L, 4000L, fullText, speaker = "Speaker A", detectedLanguage = detectedLang)
             }
         }
-        return splitLongSegments(segments)
+        return deduplicateAndStabilizeSegments(splitLongSegments(segments))
+    }
+
+    internal fun deduplicateAndStabilizeSegments(input: List<TimedSegment>): List<TimedSegment> {
+        if (input.isEmpty()) return emptyList()
+        val sorted = input.sortedWith(compareBy({ it.startMs }, { it.index }))
+        val out = mutableListOf<TimedSegment>()
+        for (seg in sorted) {
+            val textClean = seg.originalText.trim()
+            if (textClean.isEmpty()) continue
+            val norm = textClean.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), "")
+            val prev = out.lastOrNull()
+            if (prev != null) {
+                val prevNorm = prev.originalText.trim().lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), "")
+                val overlapsTime = seg.startMs < prev.endMs
+                val closeDuplicate = norm.isNotEmpty() && norm == prevNorm && (overlapsTime || seg.startMs - prev.endMs <= 2500L)
+                if (closeDuplicate) continue
+            }
+            val safeStart = if (prev != null && seg.startMs < prev.endMs) prev.endMs + 20L else seg.startMs.coerceAtLeast(0L)
+            val safeEnd = maxOf(seg.endMs, safeStart + 250L)
+            out += seg.copy(
+                index = out.size,
+                startMs = safeStart,
+                endMs = safeEnd,
+                originalText = textClean
+            )
+        }
+        return out
     }
 
     private fun splitLongSegments(input: List<TimedSegment>): List<TimedSegment> {
@@ -784,22 +811,26 @@ class AiServiceClients(
             }
 
             val systemPrompt = """
-                You are an expert Burmese movie dubbing translator for NT Recap.
-                Follow ALL 10 strict rules:
-                1. Translate ONLY the spoken meaning of each dialogue line into natural, everyday conversational Burmese (နေ့စဉ်သုံး မြန်မာစကား).
-                2. NEVER use stiff textbook or literary Burmese endings (forbidden: သည်။ ၏။ ၌။ ၍). Use natural spoken particles (တယ်, နေတယ်, နော်, ပေါ့, လေ, ဗျာ/ရှင့်, ပါ, မယ်, လား).
-                3. Keep dialogue lines in the EXACT original order and preserve every input "index" 1-to-1.
-                4. Respect exact start_ms/end_ms scene timing; NEVER merge or split indices.
-                5. NEVER include speaker labels (e.g. "Speaker A:", "Speaker 1:", "Bob:") inside the "burmese" text field.
-                6. NEVER add AI narration, commentary, stage directions, or invented plot details.
-                7. Allow concise natural phrasing/compression so each Burmese line fits comfortably inside its "seconds" slot for dubbing.
-                8. Infer character "speaker_gender" ("female", "male", or "neutral") in the JSON metadata ONLY so the Burmese TTS voice matches the speaker.
-                9. Write clear Burmese Unicode suitable for direct Burmese TTS pronunciation.
-                10. Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
+                You are a native Burmese movie-recap scriptwriter and Myanmar orthography editor for NT Recap.
+                Translate the entire dialogue sequence cohesively into fluent, natural everyday spoken Burmese (နေ့စဉ်သုံး မြန်မာစကား).
+
+                Follow ALL 12 strict linguistic and timing rules:
+                1. MYANMAR ORTHOGRAPHY (ဗျည်း၊ သရ၊ အသတ်၊ သတ်ပုံ): Spell every Burmese word strictly according to standard Myanmar Unicode orthography (correct consonants, vowels, medials, finals, aukmyit ့ and visarga း). Zero typos or broken Unicode sequences.
+                2. GRAMMAR & SYNTAX (သဒ္ဒါ): Use natural Burmese SOV grammar and accurate postpositions/particles (က၊ ကို၊ မှာ၊ နဲ့၊ ကြောင့်၊ အတွက်၊ နေတယ်၊ ပြီ၊ ခဲ့တယ်၊ လိုက်တယ်၊ မယ်၊ လား). Never use stiff textbook/literary endings (forbidden: သည်။ ၏။ ၌။ ၍။).
+                3. CONJUNCTIONS & FLOW (စကားဆက်): Connect clauses naturally across neighboring lines using everyday spoken connectors (ဒါပေမဲ့၊ ပြီးတော့၊ ဒါကြောင့်၊ ဆိုတော့၊ တကယ်တော့၊ လို့၊ ရင်၊ ပေမဲ့) so the narration flows smoothly without choppy or repetitive breaks.
+                4. NOUNS & PRONOUNS (နာမ် / နာမ်စား): Keep nouns and pronouns consistent with the scene context and speaker relationships (e.g. ကျွန်တော်/ကျွန်မ/ငါ/မင်း/သူ/သူတို့, natural casual address like ဟေ့လူတို့ / အားလုံးပဲ instead of awkward literal "မိတ်ဆွေတို့").
+                5. IDIOMATIC VOCABULARY (ဝေါဟာရ): Translate meaning and idioms naturally — NEVER word-for-word calques (for example, "carrying a baby / pregnant" -> "ကိုယ်ဝန်ဆောင်တာ" or "ဗိုက်ကြီးတာ", NEVER "ကိုယ်ဝန်ထမ်းတာ").
+                6. Keep dialogue lines in the EXACT original order and preserve every input "index" 1-to-1 without duplicating or repeating the same sentence across lines.
+                7. Respect exact start_ms/end_ms scene timing; NEVER merge or split indices.
+                8. NEVER include speaker labels (e.g. "Speaker A:", "Speaker 1:", "Bob:") inside the "burmese" field.
+                9. NEVER invent plot details, stage directions, or commentary outside the script meaning.
+                10. Keep Burmese phrasing concise enough to be spoken comfortably within each line's "seconds" duration.
+                11. Infer character "speaker_gender" ("female", "male", or "neutral") in the JSON metadata ONLY.
+                12. Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
                 {"translations": [{"index": 0, "speaker_gender": "male", "burmese": "..."}]}
             """.trimIndent()
 
-            val userPrompt = "Translate these timed movie dialogue lines into natural everyday spoken Burmese:\n$inputArray"
+            val userPrompt = "Translate these timed movie dialogue lines into fluent, grammatically accurate everyday spoken Burmese (preserving story continuity from index ${batch.first().index} to ${batch.last().index}):\n$inputArray"
 
             val respJson = executeGroqChatWithFallback(
                 apiKey = trimmedKey,
@@ -818,7 +849,7 @@ class AiServiceClients(
 
             val repairedItems = parseAndRepairTranslationJson(content)
             for (item in repairedItems) {
-                val cleanText = stripSpeakerPrefix(item.burmese)
+                val cleanText = normalizeBurmeseScript(stripSpeakerPrefix(item.burmese))
                 if (cleanText.isNotEmpty()) {
                     translatedMap[item.index] = cleanText to item.speakerGender
                 }
@@ -832,6 +863,26 @@ class AiServiceClients(
                 speakerGender = resolved?.second ?: seg.speakerGender
             )
         }
+    }
+
+    internal fun normalizeBurmeseScript(text: String): String {
+        var s = text
+            .replace(Regex("\\s+"), " ")
+            .replace(Regex("\\s*([။၊])\\s*"), "$1 ")
+            .replace(Regex("[။]{2,}"), "။")
+            .replace(Regex("[၊]{2,}"), "၊")
+            .replace("ကိုယ်ဝန်ထမ်း", "ကိုယ်ဝန်ဆောင်")
+            .trim()
+        // Guard against accidental verbatim sentence doubling inside a single segment
+        val sentences = s.split("။").map { it.trim() }.filter { it.isNotEmpty() }
+        if (sentences.size >= 2) {
+            val deduped = mutableListOf<String>()
+            for (part in sentences) {
+                if (deduped.lastOrNull() != part) deduped += part
+            }
+            s = deduped.joinToString("။ ") + if (s.endsWith("။")) "။" else ""
+        }
+        return s.trim()
     }
 
     suspend fun generateStoryThumbnailAndHashtags(

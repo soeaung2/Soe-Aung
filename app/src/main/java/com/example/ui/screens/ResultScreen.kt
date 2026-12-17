@@ -153,7 +153,11 @@ fun ResultScreen(
                                     modifier = Modifier.testTag("result_screen_title")
                                 )
                                 Text(
-                                    text = "Render Video (${RECAP_PLAYBACK_SPEED}x) • AI Thumbnail • TikTok Hashtags",
+                                    text = if (kotlin.math.abs(RECAP_PLAYBACK_SPEED - 1.0f) > 0.01f) {
+                                        "Render Video (${RECAP_PLAYBACK_SPEED}x) • AI Thumbnail • TikTok Hashtags"
+                                    } else {
+                                        "Render Video (9:16) • AI Thumbnail • TikTok Hashtags"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedGray,
                                     maxLines = 1,
@@ -265,7 +269,7 @@ fun ResultScreen(
                                         .diskCacheKey("thumb_${uiState.thumbnailVersion}")
                                         .build(),
                                     contentDescription = "Generated 9:16 Story Thumbnail",
-                                    contentScale = ContentScale.Fit,
+                                    contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .testTag("thumbnail_preview_image")
@@ -520,7 +524,11 @@ private fun ResultVideoPlayerCard(
                 Text("Render Video (9:16)", style = MaterialTheme.typography.titleMedium, color = DarkNavy)
                 Surface(shape = RoundedCornerShape(99.dp), color = LightBlue) {
                     Text(
-                        text = "${RECAP_PLAYBACK_SPEED}x • ${formatResultSec(durationMs)} • ${String.format("%.1f MB", fileSizeBytes / (1024.0 * 1024.0))}",
+                        text = if (kotlin.math.abs(RECAP_PLAYBACK_SPEED - 1.0f) > 0.01f) {
+                            "${RECAP_PLAYBACK_SPEED}x • ${formatResultSec(durationMs)} • ${String.format("%.1f MB", fileSizeBytes / (1024.0 * 1024.0))}"
+                        } else {
+                            "720×1280 • ${formatResultSec(durationMs)} • ${String.format("%.1f MB", fileSizeBytes / (1024.0 * 1024.0))}"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                         color = DarkNavy,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)

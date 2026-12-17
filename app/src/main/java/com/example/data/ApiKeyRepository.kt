@@ -54,7 +54,7 @@ class ApiKeyRepository(private val context: Context) {
         ApiKeysConfig(
             groqApiKey = prefs[Keys.GROQ_API_KEY] ?: "",
             assemblyAiApiKey = prefs[Keys.ASSEMBLY_API_KEY] ?: "",
-            assemblySpeakerDiarization = prefs[Keys.ASSEMBLY_SPEAKER_DIARIZATION] ?: true,
+            assemblySpeakerDiarization = prefs[Keys.ASSEMBLY_SPEAKER_DIARIZATION] ?: false,
             naraGradioUrl = (prefs[Keys.NARA_GRADIO_URL] ?: ApiKeysConfig.DEFAULT_NARA_GRADIO_URL)
                 .ifBlank { ApiKeysConfig.DEFAULT_NARA_GRADIO_URL },
             naraHfToken = prefs[Keys.NARA_HF_TOKEN] ?: "",
