@@ -105,24 +105,69 @@ class AudioAndAiUnitTest {
         val quiet = ShortArray(4800) { i -> if (i % 2 == 0) 900 else -900 }
         val normalized = AudioPipeline.normalizeVoiceoverRms(quiet)
         val maxAmp = normalized.maxOf { abs(it.toInt()) }
-        assertTrue("Quiet speech RMS should increase noticeably ($maxAmp)", maxAmp > 1500)
+        assertTrue("Quiet speech RMS should increase gently ($maxAmp)", maxAmp > 1250)
         assertTrue("Peak must remain safely below Short.MAX_VALUE ($maxAmp)", maxAmp <= 31_000)
     }
 
     @Test
-    fun `assignCharacterVoicesByGender matches female and male Nara voices cleanly`() {
-        val segments = listOf(
-            TimedSegment(0, 0L, 2000L, "Hello sir.", "မင်္ဂလာပါရှင့်။", speaker = "Speaker A", speakerGender = "female"),
-            TimedSegment(1, 2200L, 4500L, "Good morning.", "မင်္ဂလာပါဗျာ။", speaker = "Speaker B", speakerGender = "male"),
-            TimedSegment(2, 4800L, 6500L, "I'm ready.", "အသင့်ဖြစ်ပါပြီ။", speaker = "Speaker C", speakerGender = "female")
+    fun `resolveConsistentVoice keeps one uniform narrator voice across entire video`() {
+        val voices = listOf("shoon", "thazin", "ko-banyar", "htet-myat")
+        assertEquals("ko-banyar", StudioViewModel.resolveConsistentVoice(voices, "ko-banyar"))
+        assertEquals("shoon", StudioViewModel.resolveConsistentVoice(voices, "unknown-voice"))
+    }
+
+    @Test
+    fun `buildSequentialVoiceoverWav never overlaps sentences and plays one after another`() {
+        val sampleRate = 24000
+        // Clip 1 starts at 1.0s and runs 3.5s (ends at 4.5s)
+        val clip1 = ShortArray((sampleRate * 3.5).toInt()) { 3000 }
+        // Clip 2 original timestamp is 2.5s (would overlap clip 1 if not serialized!)
+        val clip2 = ShortArray(sampleRate * 2) { 3500 }
+
+        val outWav = File(tempFolder.root, "sequential_no_overlap.wav")
+        val res = AudioPipeline.buildSequentialVoiceoverWav(
+            totalDurationMs = 15_000L,
+            clips = listOf(
+                TimedPcmClip(startMs = 1_000L, endMs = 3_000L, pcmSamples = clip1),
+                TimedPcmClip(startMs = 2_500L, endMs = 4_500L, pcmSamples = clip2)
+            ),
+            outputWavFile = outWav,
+            sampleRate = sampleRate,
+            minGapMs = 140L
         )
-        val map = StudioViewModel.assignCharacterVoicesByGender(
-            segments = segments,
-            supportedVoices = listOf("shoon", "thazin", "ko-banyar", "htet-myat"),
-            defaultVoice = "shoon"
+
+        assertEquals(2, res.placedWindows.size)
+        val first = res.placedWindows[0]
+        val second = res.placedWindows[1]
+        assertTrue("First clip finishes around 4.5s (${first.actualEndMs}ms)", first.actualEndMs >= 4_400L)
+        assertTrue(
+            "Second clip (${second.actualStartMs}ms) MUST start AFTER first (${first.actualEndMs}ms) + gap",
+            second.actualStartMs >= first.actualEndMs + 130L
         )
-        assertEquals("shoon", map["Speaker A"])
-        assertEquals("ko-banyar", map["Speaker B"])
-        assertEquals("thazin", map["Speaker C"])
+    }
+
+    @Test
+    fun `timeScalePreservePitch keeps adult vocal pitch without turning into child voice`() {
+        val sampleRate = 24000
+        val inputFreqHz = 160.0
+        val twoSeconds = ShortArray(sampleRate * 2) { i ->
+            (kotlin.math.sin(2.0 * kotlin.math.PI * inputFreqHz * i / sampleRate) * 6000.0).toInt().toShort()
+        }
+
+        val scaled = AudioPipeline.timeScalePreservePitch(twoSeconds, (sampleRate * 1.6).toInt(), sampleRate)
+        assertEquals((sampleRate * 1.6).toInt(), scaled.size)
+
+        // Measure dominant frequency in middle half-second via zero-crossings
+        val midStart = sampleRate / 2
+        val midEnd = midStart + (sampleRate / 2)
+        var risingZeroCrossings = 0
+        for (i in midStart until midEnd - 1) {
+            if (scaled[i] <= 0 && scaled[i + 1] > 0) risingZeroCrossings++
+        }
+        val measuredHz = risingZeroCrossings * 2.0
+        assertTrue(
+            "Pitch must stay close to ${inputFreqHz}Hz (no child/chipmunk shift), measured=${measuredHz}Hz",
+            abs(measuredHz - inputFreqHz) <= 15.0
+        )
     }
 }

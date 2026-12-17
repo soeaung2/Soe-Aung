@@ -33,24 +33,18 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -72,20 +66,15 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import com.example.data.DialogueTtsStatus
-import com.example.data.NaraVoice
 import com.example.data.ProcessStepState
 import com.example.data.StepStatus
-import com.example.data.TimedSegment
 import com.example.ui.StudioUiState
-import com.example.ui.components.lightFieldColors
 import com.example.ui.theme.CardBorderBlue
 import com.example.ui.theme.DarkNavy
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LightBlue
 import com.example.ui.theme.LightBorderGray
 import com.example.ui.theme.MutedGray
-import com.example.ui.theme.NotoSansMyanmarFamily
 import com.example.ui.theme.PendingBgGray
 import com.example.ui.theme.PendingIconGray
 import com.example.ui.theme.PureWhite
@@ -304,30 +293,9 @@ fun ProcessingScreen(
                     }
                 }
 
-                // 7 Premium Pipeline Step Cards
+                // 7 Premium Pipeline Step Cards (Speaker A/B & dialogue scripts run cleanly behind the scenes)
                 uiState.steps.forEachIndexed { idx, step ->
                     StepStatusCard(index = idx + 1, step = step)
-                }
-
-                // Character Dialogue Editor Card
-                if (uiState.timedSegments.isNotEmpty()) {
-                    DialogueVoiceEditorSection(
-                        segments = uiState.timedSegments,
-                        characterVoices = uiState.characterVoices,
-                        availableVoiceIds = uiState.naraDiagnostics.availableVoices.ifEmpty {
-                            NaraVoice.entries.map { it.voiceId }
-                        },
-                        playingSegmentIndex = uiState.playingSegmentIndex,
-                        isProcessing = uiState.isProcessing,
-                        hasPendingEdits = uiState.hasPendingDialogueEdits,
-                        onAssignCharacterVoice = onAssignCharacterVoice,
-                        onUpdateSegmentText = onUpdateSegmentText,
-                        onAssignSegmentVoice = onAssignSegmentVoice,
-                        onRegenerateSegment = onRegenerateSegment,
-                        onPlaySegmentAudio = onPlaySegmentAudio,
-                        onStopAudio = onStopAudio,
-                        onRerenderEditedVideo = onRerenderEditedVideo
-                    )
                 }
 
                 // Error Banner with Retry / Key Check
@@ -504,243 +472,6 @@ private fun StepStatusCard(index: Int, step: ProcessStepState) {
     }
 }
 
-@Composable
-private fun DialogueVoiceEditorSection(
-    segments: List<TimedSegment>,
-    characterVoices: Map<String, String>,
-    availableVoiceIds: List<String>,
-    playingSegmentIndex: Int?,
-    isProcessing: Boolean,
-    hasPendingEdits: Boolean,
-    onAssignCharacterVoice: (String, String) -> Unit,
-    onUpdateSegmentText: (Int, String) -> Unit,
-    onAssignSegmentVoice: (Int, String) -> Unit,
-    onRegenerateSegment: (Int) -> Unit,
-    onPlaySegmentAudio: (Int) -> Unit,
-    onStopAudio: () -> Unit,
-    onRerenderEditedVideo: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = PureWhite,
-        border = BorderStroke(1.dp, CardBorderBlue),
-        shadowElevation = 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("dialogue_voice_editor_section")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = SoftBlue, modifier = Modifier.size(20.dp))
-                Column {
-                    Text("Character Dialogue Editor", style = MaterialTheme.typography.titleMedium, color = DarkNavy)
-                    Text(
-                        text = "Character တစ်ဦးချင်းစီအတွက် Voice ရွေးပြီး မြန်မာစာသားပြင်နိုင်သည်",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MutedGray
-                    )
-                }
-            }
-
-            // Character Voice Assignment
-            val speakers = segments.map { it.speaker }.distinct()
-            speakers.forEach { speaker ->
-                val currentVoice = characterVoices[speaker] ?: availableVoiceIds.firstOrNull() ?: "shoon"
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "$speaker Voice:",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = SoftBlue
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        availableVoiceIds.forEach { voiceId ->
-                            val isSelected = currentVoice == voiceId
-                            FilterChip(
-                                selected = isSelected,
-                                enabled = !isProcessing,
-                                onClick = { onAssignCharacterVoice(speaker, voiceId) },
-                                label = {
-                                    Text(
-                                        text = voiceId,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = LightBlue,
-                                    selectedLabelColor = DarkNavy,
-                                    containerColor = PureWhite,
-                                    labelColor = MutedGray
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = !isProcessing,
-                                    selected = isSelected,
-                                    borderColor = LightBorderGray,
-                                    selectedBorderColor = SoftBlue
-                                ),
-                                modifier = Modifier.testTag("char_voice_${speaker}_$voiceId")
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Dialogue Lines
-            segments.forEach { seg ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = SoftSkyBlue,
-                    border = BorderStroke(1.dp, CardBorderBlue)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${seg.speaker} • ${formatWindow(seg.startMs, seg.endMs)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SoftBlue
-                            )
-                            Text(
-                                text = buildString {
-                                    append(seg.ttsStatus.label)
-                                    if (seg.ttsDurationMs > 0L) {
-                                        append(" (${String.format("%.1fs", seg.ttsDurationMs / 1000.0)})")
-                                    }
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = when (seg.ttsStatus) {
-                                    DialogueTtsStatus.READY -> SoftGreenText
-                                    DialogueTtsStatus.FAILED -> SoftRedText
-                                    DialogueTtsStatus.GENERATING -> SoftBlue
-                                    DialogueTtsStatus.PENDING -> MutedGray
-                                },
-                                modifier = Modifier.testTag("dialogue_status_${seg.index}")
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = seg.burmeseText,
-                            onValueChange = { onUpdateSegmentText(seg.index, it) },
-                            label = { Text("Myanmar Translation") },
-                            enabled = !isProcessing,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = NotoSansMyanmarFamily),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = lightFieldColors(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("dialogue_text_${seg.index}")
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                availableVoiceIds.take(4).forEach { vId ->
-                                    val isSegSelected = seg.assignedVoiceId == vId
-                                    FilterChip(
-                                        selected = isSegSelected,
-                                        enabled = !isProcessing,
-                                        onClick = { onAssignSegmentVoice(seg.index, vId) },
-                                        label = {
-                                            Text(
-                                                text = vId,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = LightBlue,
-                                            selectedLabelColor = DarkNavy,
-                                            containerColor = PureWhite,
-                                            labelColor = MutedGray
-                                        )
-                                    )
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                if (seg.ttsAudioPath != null) {
-                                    val isPlaying = playingSegmentIndex == seg.index
-                                    IconButton(
-                                        onClick = {
-                                            if (isPlaying) onStopAudio() else onPlaySegmentAudio(seg.index)
-                                        },
-                                        modifier = Modifier.testTag("dialogue_play_${seg.index}")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                                            contentDescription = if (isPlaying) "Stop" else "Play Dialogue",
-                                            tint = SoftBlue
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = { onRegenerateSegment(seg.index) },
-                                    enabled = !isProcessing && seg.ttsStatus != DialogueTtsStatus.GENERATING,
-                                    modifier = Modifier.testTag("dialogue_regen_${seg.index}")
-                                ) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "Regenerate Voice", tint = SoftBlue)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (hasPendingEdits && !isProcessing) {
-                Button(
-                    onClick = onRerenderEditedVideo,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = SoftBlue,
-                        contentColor = PureWhite
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("rerender_edited_video_button")
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "ပြင်ဆင်ထားသော Dialogue များဖြင့် 720×1280 MP4 ပြန်ထုတ်ရန်",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = PureWhite,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    }
-}
-
 @OptIn(UnstableApi::class)
 @Composable
 private fun RenderedResultPlayerCard(
@@ -805,10 +536,6 @@ private fun RenderedResultPlayerCard(
             }
         }
     }
-}
-
-private fun formatWindow(startMs: Long, endMs: Long): String {
-    return String.format("%.1fs–%.1fs", startMs / 1000.0, endMs / 1000.0)
 }
 
 private fun formatFullSec(ms: Long): String {

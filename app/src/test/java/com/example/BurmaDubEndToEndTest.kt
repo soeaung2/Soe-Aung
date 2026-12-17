@@ -290,7 +290,7 @@ class BurmaDubEndToEndTest {
     }
 
     @Test
-    fun `processing screen shows percentage, 7 checkmarks, character dialogue voice editor, and 720x1280 download`() {
+    fun `processing screen shows percentage, 7 checkmarks, 720x1280 download, and hides Speaker A B dialogue UI`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dummyMp4 = File(context.cacheDir, "test_full_45s.mp4").apply { writeBytes(ByteArray(2048)) }
 
@@ -316,7 +316,7 @@ class BurmaDubEndToEndTest {
                 originalText = "How are you?",
                 burmeseText = "နေကောင်းလားဗျာ။",
                 speaker = "Speaker B",
-                assignedVoiceId = "ko-banyar",
+                assignedVoiceId = "shoon",
                 ttsDurationMs = 1600L,
                 ttsStatus = DialogueTtsStatus.READY
             )
@@ -326,7 +326,7 @@ class BurmaDubEndToEndTest {
             overallPercent = 100,
             steps = completedSteps,
             timedSegments = dialogueSegments,
-            characterVoices = mapOf("Speaker A" to "shoon", "Speaker B" to "ko-banyar"),
+            characterVoices = emptyMap(),
             renderOutput = RenderOutput(
                 outputFile = dummyMp4,
                 durationMs = 45_000L,
@@ -335,7 +335,6 @@ class BurmaDubEndToEndTest {
         )
 
         var downloadClicked = false
-        var selectedVoiceForB: String? = null
         composeRule.setContent {
             BurmaDubTheme(darkTheme = false) {
                 ProcessingScreen(
@@ -343,10 +342,7 @@ class BurmaDubEndToEndTest {
                     onBackClick = {},
                     onRetryClick = {},
                     onOpenSettingsClick = {},
-                    onDownloadVideoClick = { downloadClicked = true },
-                    onAssignCharacterVoice = { spk, voice ->
-                        if (spk == "Speaker B") selectedVoiceForB = voice
-                    }
+                    onDownloadVideoClick = { downloadClicked = true }
                 )
             }
         }
@@ -360,11 +356,10 @@ class BurmaDubEndToEndTest {
             composeRule.onNodeWithTag("step_check_${stepType.name}").assertExists()
         }
 
-        composeRule.onNodeWithTag("dialogue_voice_editor_section").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("char_voice_Speaker B_htet-myat").performScrollTo().performClick()
-        assertEquals("htet-myat", selectedVoiceForB)
-        composeRule.onNodeWithTag("dialogue_status_0").performScrollTo().assertTextContains("Ready", substring = true)
-        composeRule.onNodeWithTag("dialogue_text_1").performScrollTo().assertTextContains("နေကောင်းလားဗျာ။", substring = true)
+        // Speaker A/B and dialogue translation cards must NEVER clutter the Processing UI
+        composeRule.onNodeWithTag("dialogue_voice_editor_section").assertDoesNotExist()
+        composeRule.onNodeWithText("Speaker A", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Speaker B", substring = true).assertDoesNotExist()
 
         composeRule.onNodeWithTag("video_download_button")
             .assertIsDisplayed()

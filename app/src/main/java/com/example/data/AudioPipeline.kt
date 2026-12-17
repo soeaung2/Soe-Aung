@@ -321,43 +321,140 @@ object AudioPipeline {
         return out
     }
 
+    data class PlacedClipWindow(
+        val segmentIndex: Int,
+        val actualStartMs: Long,
+        val actualEndMs: Long
+    )
+
+    data class SequentialAudioResult(
+        val totalDurationMs: Long,
+        val placedWindows: List<PlacedClipWindow>
+    )
+
     /**
-     * Fits a spoken PCM clip into [maxTargetSamples] while prioritizing natural speaking speed:
-     * compresses at most up to [MAX_NATURAL_SPEED] (1.28x) so speech never sounds unnaturally fast,
-     * and applies a smooth fade-out if a hard boundary is reached.
+     * Pitch-preserving WSOLA (Waveform Similarity Overlap-Add) time-scaling.
+     * Adjusts playback duration without changing vocal pitch (no chipmunk/child-voice shift).
      */
-    fun fitPcmToSlot(samples: ShortArray, maxTargetSamples: Int): ShortArray {
+    fun timeScalePreservePitch(
+        samples: ShortArray,
+        targetSamples: Int,
+        sampleRate: Int = 24000
+    ): ShortArray {
+        if (samples.isEmpty() || targetSamples <= 0 || samples.size <= targetSamples) {
+            return samples
+        }
+        val ratio = samples.size.toDouble() / targetSamples.toDouble()
+        if (ratio <= 1.01) {
+            return samples.copyOf(targetSamples)
+        }
+
+        val winLen = ((sampleRate * 28) / 1000).coerceIn(256, 1024)
+        val overlap = winLen / 2
+        val haOut = (winLen - overlap).coerceAtLeast(64)
+        val searchRadius = ((sampleRate * 6) / 1000).coerceIn(24, 180)
+        if (samples.size < winLen * 2) {
+            val out = samples.copyOf(targetSamples)
+            val fadeLen = minOf((sampleRate * 15) / 1000, out.size / 4)
+            for (k in 0 until fadeLen) {
+                val idx = out.lastIndex - k
+                out[idx] = (out[idx] * (k.toFloat() / fadeLen)).roundToInt().toShort()
+            }
+            return out
+        }
+
+        // Precompute raised-cosine Hann window for crossfade region
+        val hann = FloatArray(overlap) { i ->
+            (0.5 * (1.0 - kotlin.math.cos(kotlin.math.PI * i / overlap))).toFloat()
+        }
+
+        val outBuf = FloatArray(targetSamples + winLen)
+        // Copy first half-frame directly
+        val firstCopy = minOf(winLen, samples.size, outBuf.size)
+        for (i in 0 until firstCopy) {
+            outBuf[i] = samples[i].toFloat()
+        }
+
+        var outPos = haOut
+        while (outPos + overlap < targetSamples) {
+            val nominalIn = (outPos * ratio).roundToInt()
+            if (nominalIn + winLen >= samples.size) break
+
+            val searchMin = (nominalIn - searchRadius).coerceAtLeast(0)
+            val searchMax = (nominalIn + searchRadius).coerceAtMost(samples.size - winLen)
+
+            var bestOffset = nominalIn.coerceIn(searchMin, searchMax)
+            var bestCorr = Double.NEGATIVE_INFINITY
+            // Find best phase-aligned offset matching current tail in outBuf[outPos..outPos+overlap)
+            var cand = searchMin
+            while (cand <= searchMax) {
+                var corr = 0.0
+                var k = 0
+                while (k < overlap) {
+                    corr += outBuf[outPos + k].toDouble() * samples[cand + k].toDouble()
+                    k += 2
+                }
+                if (corr > bestCorr) {
+                    bestCorr = corr
+                    bestOffset = cand
+                }
+                cand += 2
+            }
+
+            // Hann overlap-add
+            for (k in 0 until overlap) {
+                val wIn = hann[k]
+                val wOut = 1.0f - wIn
+                outBuf[outPos + k] = outBuf[outPos + k] * wOut + samples[bestOffset + k] * wIn
+            }
+            val tailLen = minOf(haOut, winLen - overlap)
+            for (k in 0 until tailLen) {
+                val dest = outPos + overlap + k
+                val src = bestOffset + overlap + k
+                if (dest < outBuf.size && src < samples.size) {
+                    outBuf[dest] = samples[src].toFloat()
+                }
+            }
+            outPos += haOut
+        }
+
+        val out = ShortArray(targetSamples) { idx ->
+            outBuf[idx].roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        val fadeLen = minOf((sampleRate * 15) / 1000, out.size / 6)
+        for (k in 0 until fadeLen) {
+            val idx = out.lastIndex - k
+            out[idx] = (out[idx] * (k.toFloat() / fadeLen)).roundToInt().toShort()
+        }
+        return out
+    }
+
+    /**
+     * Fits a spoken PCM clip into [maxTargetSamples] without changing pitch (no child/chipmunk shift),
+     * capping speed adjustment at [MAX_NATURAL_SPEED] (1.28x).
+     */
+    fun fitPcmToSlot(samples: ShortArray, maxTargetSamples: Int, sampleRate: Int = 24000): ShortArray {
         if (samples.isEmpty() || maxTargetSamples <= 0 || samples.size <= maxTargetSamples) {
             return samples
         }
         val requiredRatio = samples.size.toDouble() / maxTargetSamples.toDouble()
         val appliedRatio = requiredRatio.coerceAtMost(MAX_NATURAL_SPEED)
-        val resampledLen = (samples.size / appliedRatio).roundToInt().coerceAtLeast(1)
-        val outLen = minOf(resampledLen, maxTargetSamples)
-        val out = ShortArray(outLen)
-        for (i in 0 until outLen) {
-            val srcPos = i * appliedRatio
-            val idx0 = srcPos.toInt().coerceIn(0, samples.lastIndex)
-            val idx1 = (idx0 + 1).coerceIn(0, samples.lastIndex)
-            val frac = srcPos - idx0
-            val interpolated = samples[idx0] * (1.0 - frac) + samples[idx1] * frac
-            out[i] = interpolated.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-        }
-        // If still clamped by next dialogue boundary, apply smooth 30ms fade-out
-        if (resampledLen > maxTargetSamples && outLen > 240) {
-            val fadeLen = minOf(720, outLen / 4)
-            for (k in 0 until fadeLen) {
-                val idx = outLen - 1 - k
-                val gain = k.toFloat() / fadeLen.toFloat()
-                out[idx] = (out[idx] * gain).roundToInt().toShort()
-            }
+        val scaledLen = (samples.size / appliedRatio).roundToInt().coerceAtLeast(1)
+        val stretched = timeScalePreservePitch(samples, scaledLen, sampleRate)
+        if (stretched.size <= maxTargetSamples) return stretched
+
+        val out = stretched.copyOf(maxTargetSamples)
+        val fadeLen = minOf(720, out.size / 4)
+        for (k in 0 until fadeLen) {
+            val idx = out.lastIndex - k
+            out[idx] = (out[idx] * (k.toFloat() / fadeLen)).roundToInt().toShort()
         }
         return out
     }
 
     /**
      * Trims leading and trailing digital silence from a Nara Mini V1 WAV clip so spoken Burmese
-     * begins crisply at the original actor's startMs, while retaining smooth 6ms boundary fades.
+     * begins crisply without dead gaps, while retaining smooth 6ms boundary fades.
      */
     fun trimSilenceWithFade(
         samples: ShortArray,
@@ -399,8 +496,8 @@ object AudioPipeline {
     }
 
     /**
-     * Normalizes voiceover loudness so different Nara character voices (shoon/thazin/ko-banyar/htet-myat)
-     * sound balanced and clear throughout the recap without clipping.
+     * Smoothly normalizes voiceover loudness across clips so the single narrator voice stays
+     * steady in volume without abrupt loud/quiet jumps.
      */
     fun normalizeVoiceoverRms(
         samples: ShortArray,
@@ -415,7 +512,7 @@ object AudioPipeline {
         val rms = kotlin.math.sqrt(sumSq / samples.size.toDouble())
         if (rms < 120.0) return samples
 
-        val gain = (targetRms / rms).coerceIn(0.65, 2.2)
+        val gain = (targetRms / rms).coerceIn(0.75, 1.55)
         if (kotlin.math.abs(gain - 1.0) < 0.05) return samples
 
         return ShortArray(samples.size) { i ->
@@ -424,17 +521,19 @@ object AudioPipeline {
     }
 
     /**
-     * Builds a single continuous WAV file whose duration matches [totalDurationMs] to the millisecond,
-     * containing Myanmar Voiceover audio synchronized to dialogue timestamps.
+     * Places voiceover clips strictly ONE SENTENCE AFTER ANOTHER (never overlapping) at natural 1.0x pitch.
+     * If sequential placement at 1.0x would overrun [totalDurationMs], shifts start slack earlier and uses
+     * uniform pitch-preserving WSOLA (no child/chipmunk pitch distortion) so every sentence fits cleanly.
      */
-    fun buildMasterVoiceoverWav(
+    fun buildSequentialVoiceoverWav(
         totalDurationMs: Long,
         clips: List<TimedPcmClip>,
         outputWavFile: File,
         sampleRate: Int = 24000,
         backgroundAudioPcm: ShortArray? = null,
-        backgroundGain: Float = 0.0f
-    ): Long {
+        backgroundGain: Float = 0.0f,
+        minGapMs: Long = 140L
+    ): SequentialAudioResult {
         val safeDurationMs = totalDurationMs.coerceAtLeast(1000L)
         val totalSamples = ((safeDurationMs * sampleRate) / 1000L).toInt().coerceAtLeast(sampleRate)
         val mixBuffer = FloatArray(totalSamples)
@@ -446,42 +545,136 @@ object AudioPipeline {
             }
         }
 
-        val sortedClips = clips.sortedBy { it.startMs }
-        for (i in sortedClips.indices) {
-            val clip = sortedClips[i]
-            val startSample = ((clip.startMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples - 1)
-            val nextStartSample = if (i + 1 < sortedClips.size) {
-                ((sortedClips[i + 1].startMs * sampleRate) / 1000L).toInt().coerceAtLeast(startSample + 1)
-            } else {
-                totalSamples
-            }
-            val slotEndSample = minOf(
-                totalSamples,
-                maxOf(
-                    ((clip.endMs * sampleRate) / 1000L).toInt() + (sampleRate / 4), // allow up to 250ms natural tail if free
-                    startSample + (sampleRate / 3)
-                ),
-                nextStartSample
-            )
-            val availableSamples = (slotEndSample - startSample).coerceAtLeast(1)
+        val indexedSorted = clips.mapIndexed { idx, clip -> idx to clip }
+            .sortedWith(compareBy({ it.second.startMs }, { it.first }))
+
+        val prepared = indexedSorted.map { (origIdx, clip) ->
             val trimmed = trimSilenceWithFade(clip.pcmSamples, sampleRate)
             val normalized = normalizeVoiceoverRms(trimmed)
-            val fitted = fitPcmToSlot(normalized, availableSamples)
+            Triple(origIdx, clip, normalized)
+        }
 
-            // Duck background slightly during active speech
-            for (j in fitted.indices) {
+        var gapSamples = ((minGapMs * sampleRate) / 1000L).toInt().coerceAtLeast(0)
+
+        // Check natural 1.0x sequential placement end sample
+        var probeCursor = 0
+        for (i in prepared.indices) {
+            val (_, clip, pcm) = prepared[i]
+            val desiredStart = ((clip.startMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples - 1)
+            val start = if (i == 0) desiredStart else maxOf(desiredStart, probeCursor + gapSamples)
+            probeCursor = start + pcm.size
+        }
+
+        // If 1.0x sequential placement overflows video end, compute gentle pitch-preserving factor
+        var uniformTimeScale = 1.0
+        var anchorAtZero = false
+        if (probeCursor > totalSamples && prepared.isNotEmpty()) {
+            gapSamples = ((70L * sampleRate) / 1000L).toInt()
+            val totalClipSamples = prepared.sumOf { it.third.size }.coerceAtLeast(1)
+            val totalGaps = gapSamples * (prepared.size - 1)
+            val firstDesired = ((prepared.first().second.startMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples - 1)
+
+            // Try preserving first sentence start first; only anchor earlier if total speech exceeds remaining space
+            val remainingFromFirst = (totalSamples - firstDesired - totalGaps).coerceAtLeast(totalSamples / 2)
+            val rawRatioFromFirst = totalClipSamples.toDouble() / remainingFromFirst.toDouble()
+            if (rawRatioFromFirst <= 1.15) {
+                uniformTimeScale = rawRatioFromFirst.coerceAtLeast(1.0)
+            } else {
+                anchorAtZero = true
+                val fullAvailable = (totalSamples - totalGaps).coerceAtLeast(1)
+                uniformTimeScale = (totalClipSamples.toDouble() / fullAvailable.toDouble()).coerceIn(1.0, 1.25)
+            }
+        }
+
+        var cursorSample = 0
+        val placedWindows = mutableListOf<PlacedClipWindow>()
+
+        for (i in prepared.indices) {
+            val (origIdx, clip, pcm) = prepared[i]
+            if (pcm.isEmpty() || cursorSample >= totalSamples - 1) continue
+
+            val desiredStart = if (anchorAtZero && i == 0) {
+                minOf(((clip.startMs * sampleRate) / 1000L).toInt(), (totalSamples / 10))
+            } else {
+                ((clip.startMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples - 1)
+            }
+
+            // Guarantee strictly non-overlapping sequential placement:
+            // next sentence ALWAYS starts after previous sentence finishes + gapSamples
+            val startSample = if (i == 0) {
+                desiredStart
+            } else {
+                maxOf(desiredStart, cursorSample + gapSamples)
+            }
+            if (startSample >= totalSamples - 1) break
+
+            val scaledPcm = if (uniformTimeScale > 1.01) {
+                val targetLen = (pcm.size / uniformTimeScale).roundToInt().coerceAtLeast(1)
+                timeScalePreservePitch(pcm, targetLen, sampleRate)
+            } else {
+                pcm
+            }
+
+            val remainingSamples = (totalSamples - startSample).coerceAtLeast(1)
+            val finalPcm = if (scaledPcm.size <= remainingSamples) {
+                scaledPcm
+            } else {
+                // Clamp cleanly at end of video with smooth fade-out (never overlaps prior sentence)
+                val clamped = scaledPcm.copyOf(remainingSamples)
+                val fadeLen = minOf((sampleRate * 25) / 1000, clamped.size / 4)
+                for (k in 0 until fadeLen) {
+                    val idx = clamped.lastIndex - k
+                    clamped[idx] = (clamped[idx] * (k.toFloat() / fadeLen)).roundToInt().toShort()
+                }
+                clamped
+            }
+
+            for (j in finalPcm.indices) {
                 val destIdx = startSample + j
                 if (destIdx >= totalSamples) break
                 val duckedBg = mixBuffer[destIdx] * 0.45f
-                mixBuffer[destIdx] = duckedBg + fitted[j].toFloat()
+                mixBuffer[destIdx] = duckedBg + finalPcm[j].toFloat()
             }
+
+            val endSample = startSample + finalPcm.size
+            cursorSample = endSample
+            placedWindows += PlacedClipWindow(
+                segmentIndex = origIdx,
+                actualStartMs = (startSample * 1000L) / sampleRate,
+                actualEndMs = (endSample * 1000L) / sampleRate
+            )
         }
 
         val finalPcm = ShortArray(totalSamples) { idx ->
             mixBuffer[idx].roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
         writePcmToWav(finalPcm, sampleRate, outputWavFile)
-        return (totalSamples * 1000L) / sampleRate
+        return SequentialAudioResult(
+            totalDurationMs = (totalSamples * 1000L) / sampleRate,
+            placedWindows = placedWindows
+        )
+    }
+
+    /**
+     * Builds a single continuous WAV file whose duration matches [totalDurationMs] to the millisecond,
+     * containing sequential, non-overlapping Myanmar Voiceover audio at natural pitch.
+     */
+    fun buildMasterVoiceoverWav(
+        totalDurationMs: Long,
+        clips: List<TimedPcmClip>,
+        outputWavFile: File,
+        sampleRate: Int = 24000,
+        backgroundAudioPcm: ShortArray? = null,
+        backgroundGain: Float = 0.0f
+    ): Long {
+        return buildSequentialVoiceoverWav(
+            totalDurationMs = totalDurationMs,
+            clips = clips,
+            outputWavFile = outputWavFile,
+            sampleRate = sampleRate,
+            backgroundAudioPcm = backgroundAudioPcm,
+            backgroundGain = backgroundGain
+        ).totalDurationMs
     }
 
     fun writePcmToWav(samples: ShortArray, sampleRate: Int, outputFile: File) {

@@ -708,9 +708,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 updateStep(activeStep, StepStatus.COMPLETED, "အသံဖိုင် (${formatSec(fullDurationMs)}) ထုတ်ယူပြီးပါပြီ")
                 _uiState.update { it.copy(overallPercent = 24) }
 
-                // Step 3: TRANSCRIBE (with automatic AssemblyAI 429 rate-limit fallback to Groq Whisper)
+                // Step 3: TRANSCRIBE (runs speaker & timing analysis silently behind the scenes)
                 activeStep = ProcessStepType.TRANSCRIBE
-                updateStep(activeStep, StepStatus.IN_PROGRESS, "${keys.sttProvider.displayName} ဖြင့် စာသားနှင့် Speaker ဖော်နေသည်...")
+                updateStep(activeStep, StepStatus.IN_PROGRESS, "${keys.sttProvider.displayName} ဖြင့် စကားပြောစာသားနှင့် အချိန်မှတ်တမ်း ဖော်နေသည်...")
                 val rawSegments = when (keys.sttProvider) {
                     SttProvider.ASSEMBLY_AI -> {
                         try {
@@ -744,7 +744,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 updateStep(activeStep, StepStatus.COMPLETED, "စာကြောင်း ${rawSegments.size} ကြောင်း ရရှိပါပြီ")
                 _uiState.update { it.copy(overallPercent = 40) }
 
-                // Step 4: TRANSLATE (Natural everyday Burmese + Character Voice Assignment)
+                // Step 4: TRANSLATE (Natural everyday Burmese + single consistent narrator voice)
                 activeStep = ProcessStepType.TRANSLATE
                 updateStep(activeStep, StepStatus.IN_PROGRESS, "နေ့စဉ်သုံး မြန်မာစကားသို့ ဘာသာပြန်နေသည်...")
                 val translatedSegments = aiClients.translateToNaturalBurmese(rawSegments, keys.groqApiKey)
@@ -752,23 +752,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 // Fetch live Gradio schema before synthesizing voices (never guess endpoint or voices!)
                 val schema = aiClients.fetchNaraGradioSchema(keys.naraGradioUrl, keys.naraHfToken)
                 val supportedVoices = schema.supportedVoices
-                val defaultVoice = keys.naraVoice.voiceId.takeIf { it in supportedVoices } ?: supportedVoices.first()
+                val consistentVoice = resolveConsistentVoice(supportedVoices, keys.naraVoice.voiceId)
 
-                val charVoiceMap = assignCharacterVoicesByGender(
-                    segments = translatedSegments,
-                    supportedVoices = supportedVoices,
-                    defaultVoice = defaultVoice
-                )
-                val speakers = charVoiceMap.keys.toList()
-
-                val preparedSegments = translatedSegments.map { seg ->
-                    seg.copy(assignedVoiceId = charVoiceMap[seg.speaker] ?: defaultVoice)
-                }
+                // Use ONE consistent voice selected by the user across the entire video (no random male/female switching)
+                val preparedSegments = translatedSegments
+                    .sortedWith(compareBy({ it.startMs }, { it.index }))
+                    .mapIndexed { idx, seg ->
+                        seg.copy(index = idx, assignedVoiceId = consistentVoice)
+                    }
 
                 _uiState.update {
                     it.copy(
                         timedSegments = preparedSegments,
-                        characterVoices = charVoiceMap,
+                        characterVoices = emptyMap(),
                         naraDiagnostics = it.naraDiagnostics.copy(
                             schemaInfo = schema,
                             availableVoices = supportedVoices,
@@ -778,7 +774,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     )
                 }
-                updateStep(activeStep, StepStatus.COMPLETED, "မြန်မာဘာသာပြန် ${preparedSegments.size} ကြောင်း (${speakers.size} Characters)")
+                updateStep(activeStep, StepStatus.COMPLETED, "မြန်မာဘာသာပြန် ${preparedSegments.size} ကြောင်း ပြင်ဆင်ပြီးပါပြီ")
                 _uiState.update { it.copy(overallPercent = 52) }
 
                 // Step 5-7: Generate Nara Mini V1 Audio + Sync + Render 720x1280 MP4
@@ -917,9 +913,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val masterVoiceoverWav = File(workDir, "master_voiceover_full.wav")
-        val masterWavDurationMs = withContext(Dispatchers.IO) {
-            // PART 5: Original video audio removed -> Myanmar Voiceover ONLY!
-            AudioPipeline.buildMasterVoiceoverWav(
+        val seqAudioResult = withContext(Dispatchers.IO) {
+            // Sequential non-overlapping Myanmar Voiceover ONLY (pitch-preserved)
+            AudioPipeline.buildSequentialVoiceoverWav(
                 totalDurationMs = fullDurationMs,
                 clips = timedClips,
                 outputWavFile = masterVoiceoverWav,
@@ -928,9 +924,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 backgroundGain = 0.0f
             )
         }
+        val windowByClipOrder = seqAudioResult.placedWindows.associateBy { it.segmentIndex }
+        val syncedSegments = dubbedSegments.mapIndexed { idx, seg ->
+            val placed = windowByClipOrder[idx]
+            if (placed != null) {
+                seg.copy(startMs = placed.actualStartMs, endMs = placed.actualEndMs)
+            } else seg
+        }
+
         _uiState.update {
             it.copy(
-                timedSegments = dubbedSegments,
+                timedSegments = syncedSegments,
                 overallPercent = 80,
                 naraDiagnostics = it.naraDiagnostics.copy(connectionStatus = NaraConnectionStatus.CONNECTED)
             )
@@ -938,13 +942,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         updateStep(
             ProcessStepType.TIMELINE_CAPTION,
             StepStatus.COMPLETED,
-            "မြန်မာအသံသီးသန့် (${formatSec(masterWavDurationMs)}) ချိန်ကိုက်ပေါင်းစည်းပြီးပါပြီ"
+            "မြန်မာအသံသီးသန့် (${formatSec(seqAudioResult.totalDurationMs)}) အစီအစဉ်တကျ သွင်းပြီးပါပြီ"
         )
 
         // Step 6: SUBTITLES
         updateStep(ProcessStepType.SUBTITLES, StepStatus.IN_PROGRESS, "မြန်မာစာတန်းထိုး Timeline ချိတ်ဆက်နေသည်...")
         _uiState.update { it.copy(overallPercent = 84) }
-        updateStep(ProcessStepType.SUBTITLES, StepStatus.COMPLETED, "စာတန်းထိုး ${dubbedSegments.size} ခု အသင့်ဖြစ်ပါပြီ")
+        updateStep(ProcessStepType.SUBTITLES, StepStatus.COMPLETED, "စာတန်းထိုး ${syncedSegments.size} ခု အသင့်ဖြစ်ပါပြီ")
 
         // Step 7: RENDER_VIDEO (9:16, 720x1280 MP4, Original Audio Removed)
         updateStep(ProcessStepType.RENDER_VIDEO, StepStatus.IN_PROGRESS, "9:16 (720×1280) Render လုပ်နေသည် (0%)...")
@@ -955,7 +959,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             sourceVideoUri = videoUri,
             masterVoiceoverWav = masterVoiceoverWav,
             expectedDurationMs = fullDurationMs,
-            segments = dubbedSegments,
+            segments = syncedSegments,
             subtitleStyle = currentSnapshot.subtitleStyle,
             blurConfig = currentSnapshot.blurMask,
             brandingConfig = currentSnapshot.branding,
@@ -1052,60 +1056,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     companion object {
         /**
-         * Maps each original character speaker to a matching Nara Mini V1 voice based on inferred
-         * character gender ("female" -> shoon/thazin, "male" -> ko-banyar/htet-myat) while keeping
-         * multi-character voices distinct.
+         * Ensures the entire recap video uses ONE single consistent Nara voice selected by the user,
+         * preventing jarring switches between female/male/high/low voices across lines.
          */
-        fun assignCharacterVoicesByGender(
-            segments: List<TimedSegment>,
+        fun resolveConsistentVoice(
             supportedVoices: List<String>,
-            defaultVoice: String
-        ): Map<String, String> {
-            if (supportedVoices.isEmpty()) return emptyMap()
-            val femalePool = listOf("shoon", "thazin").filter { it in supportedVoices }
-            val malePool = listOf("ko-banyar", "htet-myat").filter { it in supportedVoices }
-
-            val bySpeaker = segments.groupBy { it.speaker }
-            val out = LinkedHashMap<String, String>()
-            var femaleCursor = 0
-            var maleCursor = 0
-            var neutralCursor = 0
-
-            for ((speaker, segs) in bySpeaker) {
-                val maleVotes = segs.count { it.speakerGender.equals("male", ignoreCase = true) }
-                val femaleVotes = segs.count { it.speakerGender.equals("female", ignoreCase = true) }
-                val voice = when {
-                    femaleVotes > maleVotes && femalePool.isNotEmpty() -> {
-                        val candidate = if (femaleCursor == 0 && defaultVoice in femalePool) {
-                            defaultVoice
-                        } else {
-                            femalePool[femaleCursor % femalePool.size]
-                        }
-                        femaleCursor++
-                        candidate
-                    }
-                    maleVotes > femaleVotes && malePool.isNotEmpty() -> {
-                        val candidate = if (maleCursor == 0 && defaultVoice in malePool) {
-                            defaultVoice
-                        } else {
-                            malePool[maleCursor % malePool.size]
-                        }
-                        maleCursor++
-                        candidate
-                    }
-                    else -> {
-                        val candidate = if (neutralCursor == 0) {
-                            defaultVoice.takeIf { it in supportedVoices } ?: supportedVoices.first()
-                        } else {
-                            supportedVoices[neutralCursor % supportedVoices.size]
-                        }
-                        neutralCursor++
-                        candidate
-                    }
-                }
-                out[speaker] = voice
-            }
-            return out
+            preferredVoiceId: String
+        ): String {
+            if (supportedVoices.isEmpty()) return preferredVoiceId.ifBlank { "shoon" }
+            return preferredVoiceId.takeIf { it in supportedVoices } ?: supportedVoices.first()
         }
     }
 }
