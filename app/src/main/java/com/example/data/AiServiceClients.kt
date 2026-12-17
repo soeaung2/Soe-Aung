@@ -291,7 +291,43 @@ class AiServiceClients(
     }
 
     /**
+     * Verifies Groq API key live via GET /openai/v1/models.
+     */
+    suspend fun testGroqConnection(apiKey: String): String = withContext(Dispatchers.IO) {
+        val trimmed = apiKey.trim()
+        if (trimmed.isBlank()) {
+            throw IOException("Groq API Key ဖြည့်သွင်းပေးပါ။")
+        }
+        val req = Request.Builder()
+            .url("https://api.groq.com/openai/v1/models")
+            .addHeader("Authorization", "Bearer $trimmed")
+            .get()
+            .build()
+        val json = executeJson(req, "Groq Connection")
+        val count = json.optJSONArray("data")?.length() ?: 0
+        "Connected ✓ ($count models available)"
+    }
+
+    /**
+     * Verifies AssemblyAI API key live via GET /v2/transcript?limit=1.
+     */
+    suspend fun testAssemblyConnection(apiKey: String): String = withContext(Dispatchers.IO) {
+        val trimmed = apiKey.trim()
+        if (trimmed.isBlank()) {
+            throw IOException("AssemblyAI API Key ဖြည့်သွင်းပေးပါ။")
+        }
+        val req = Request.Builder()
+            .url("https://api.assemblyai.com/v2/transcript?limit=1")
+            .addHeader("authorization", trimmed)
+            .get()
+            .build()
+        executeJson(req, "AssemblyAI Connection")
+        "Connected ✓ (AssemblyAI ready)"
+    }
+
+    /**
      * Transcribes [audioFile] using AssemblyAI (/v2/upload -> /v2/transcript with utterances/words).
+     * Handles HTTP 429 rate-limiting cleanly with Retry-After / exponential backoff.
      */
     suspend fun transcribeWithAssemblyAi(
         audioFile: File,
@@ -307,7 +343,7 @@ class AiServiceClients(
             .post(audioFile.asRequestBody("application/octet-stream".toMediaType()))
             .build()
 
-        val uploadJson = executeJson(uploadReq, "AssemblyAI Upload")
+        val uploadJson = executeJsonWithRetry(uploadReq, "AssemblyAI Upload", onRetryWait = onStatus)
         val uploadUrl = uploadJson.getString("upload_url")
 
         onStatus("AssemblyAI ဖြင့် စာသားနှင့် စက္ကန့် ခွဲခြမ်းစိတ်ဖြာနေသည်...")
@@ -323,8 +359,11 @@ class AiServiceClients(
             .post(transcriptBody.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        val createJson = executeJson(createReq, "AssemblyAI Transcript Start")
+        val createJson = executeJsonWithRetry(createReq, "AssemblyAI Transcript Start", onRetryWait = onStatus)
         val transcriptId = createJson.getString("id")
+
+        // Give AssemblyAI initial processing time before polling to minimize 429 rate limits
+        delay(2200)
 
         var resultJson: JSONObject? = null
         repeat(120) { attempt ->
@@ -333,7 +372,7 @@ class AiServiceClients(
                 .addHeader("authorization", apiKey.trim())
                 .get()
                 .build()
-            val pollJson = executeJson(pollReq, "AssemblyAI Poll")
+            val pollJson = executeJsonWithRetry(pollReq, "AssemblyAI Poll", onRetryWait = onStatus)
             when (val status = pollJson.optString("status")) {
                 "completed" -> {
                     resultJson = pollJson
@@ -342,7 +381,8 @@ class AiServiceClients(
                 "error" -> throw IOException("AssemblyAI Error: ${pollJson.optString("error", "Unknown error")}")
                 else -> {
                     if (attempt % 2 == 0) onStatus("AssemblyAI: $status...")
-                    delay(1500)
+                    val pollDelayMs = if (attempt < 8) 2500L else 3800L
+                    delay(pollDelayMs)
                 }
             }
         }
@@ -605,6 +645,42 @@ class AiServiceClients(
             FileOutputStream(outputFile).use { out ->
                 stream.copyTo(out)
                 out.flush()
+            }
+        }
+    }
+
+    private suspend fun executeJsonWithRetry(
+        request: Request,
+        label: String,
+        maxRetries: Int = 5,
+        onRetryWait: (String) -> Unit = {}
+    ): JSONObject {
+        var attempt = 0
+        while (true) {
+            var retryDelayMs: Long? = null
+            var errorMsg: String? = null
+            client.newCall(request).execute().use { resp ->
+                val raw = resp.body?.string() ?: ""
+                if (resp.isSuccessful) {
+                    return JSONObject(raw)
+                }
+                if ((resp.code == 429 || resp.code == 503 || resp.code == 502) && attempt < maxRetries) {
+                    val retryAfterSec = resp.header("Retry-After")?.toLongOrNull()
+                    retryDelayMs = if (retryAfterSec != null && retryAfterSec > 0) {
+                        (retryAfterSec * 1000L).coerceIn(2000L, 25_000L)
+                    } else {
+                        ((attempt + 1) * 4000L).coerceAtMost(20_000L)
+                    }
+                    errorMsg = "$label (${resp.code})"
+                } else {
+                    throw IOException("$label error (${resp.code}): $raw")
+                }
+            }
+            if (retryDelayMs != null) {
+                attempt++
+                val sec = (retryDelayMs / 1000L).coerceAtLeast(1L)
+                onRetryWait("${errorMsg ?: label} — ${sec}s စောင့်ပြီး ပြန်စမ်းနေသည် ($attempt/$maxRetries)...")
+                delay(retryDelayMs)
             }
         }
     }

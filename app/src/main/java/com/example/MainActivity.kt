@@ -1,7 +1,9 @@
 package com.example
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
@@ -22,9 +24,12 @@ const val ROUTE_PROCESSING = "processing"
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE),
+            navigationBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE)
+        )
         setContent {
-            BurmaDubTheme(darkTheme = true) {
+            BurmaDubTheme(darkTheme = false) {
                 val viewModel: StudioViewModel = viewModel()
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val navController = rememberNavController()
@@ -37,15 +42,60 @@ class MainActivity : ComponentActivity() {
                         EditorScreen(
                             uiState = uiState,
                             onVideoPicked = viewModel::selectVideo,
-                            onLogoPicked = { uri ->
-                                viewModel.updateBranding { it.copy(logoUriString = uri.toString()) }
-                            },
-                            onSelectToolTab = viewModel::selectToolTab,
+                            onSelectBottomTab = viewModel::selectBottomTab,
                             onUpdateSubtitle = viewModel::updateSubtitleStyle,
                             onUpdateBlur = viewModel::updateBlurMask,
                             onUpdateBranding = viewModel::updateBranding,
-                            onMoveLogoDelta = viewModel::moveLogoByDelta,
                             onMoveWatermarkDelta = viewModel::moveWatermarkByDelta,
+                            onSelectSttProvider = { provider ->
+                                viewModel.updateApiKeysAndSave(
+                                    transform = { it.copy(sttProvider = provider) },
+                                    toastMessage = "Transcribe Engine ကို ${provider.displayName} သို့ ပြောင်းလဲပြီးပါပြီ။"
+                                )
+                            },
+                            onSelectNaraVoice = { voice ->
+                                viewModel.updateApiKeysAndSave(
+                                    transform = { it.copy(naraVoice = voice) },
+                                    toastMessage = "Nara Voice ကို ${voice.displayName} သို့ ရွေးချယ်ပြီးပါပြီ။"
+                                )
+                            },
+                            onToggleNormalizeNumbers = { norm ->
+                                viewModel.updateApiKeysAndSave(
+                                    transform = { it.copy(naraNormalizeNumbers = norm) },
+                                    toastMessage = "Number Normalization setting ကို သိမ်းဆည်းပြီးပါပြီ။"
+                                )
+                            },
+                            onSaveGroqKey = { key ->
+                                viewModel.updateApiKeysAndSave(
+                                    transform = { it.copy(groqApiKey = key) },
+                                    toastMessage = "Groq API Key ကို သိမ်းဆည်းပြီးပါပြီ။"
+                                )
+                            },
+                            onTestGroqConnection = viewModel::testGroqConnection,
+                            onSaveAssemblyKey = { key ->
+                                viewModel.updateApiKeysAndSave(
+                                    transform = { it.copy(assemblyAiApiKey = key) },
+                                    toastMessage = "AssemblyAI API Key ကို သိမ်းဆည်းပြီးပါပြီ။"
+                                )
+                            },
+                            onTestAssemblyConnection = viewModel::testAssemblyConnection,
+                            onSaveNaraSettings = { url, token, voice, norm ->
+                                viewModel.updateApiKeysAndSave(
+                                    transform = {
+                                        it.copy(
+                                            naraGradioUrl = url.ifBlank { it.naraGradioUrl },
+                                            naraHfToken = token,
+                                            naraVoice = voice,
+                                            naraNormalizeNumbers = norm
+                                        )
+                                    },
+                                    toastMessage = "Nara Mini V1 Settings ကို သိမ်းဆည်းပြီးပါပြီ။"
+                                )
+                            },
+                            onTestNaraConnection = viewModel::testNaraConnection,
+                            onTestNaraVoice = viewModel::testNaraVoice,
+                            onReplayTestAudio = viewModel::replayTestAudio,
+                            onSaveAllKeys = viewModel::saveAndChangeKeys,
                             onOpenSettings = viewModel::openSettings,
                             onStartClick = {
                                 viewModel.startDubbingPipeline()
@@ -83,9 +133,37 @@ class MainActivity : ComponentActivity() {
                 if (uiState.isSettingsOpen) {
                     SettingsSheet(
                         currentKeys = uiState.apiKeys,
+                        providersDiagnostics = uiState.apiProvidersDiagnostics,
                         naraDiagnostics = uiState.naraDiagnostics,
                         onDismiss = viewModel::closeSettings,
                         onSaveAndChange = viewModel::saveAndChangeKeys,
+                        onSaveGroqKey = { key ->
+                            viewModel.updateApiKeysAndSave(
+                                transform = { it.copy(groqApiKey = key) },
+                                toastMessage = "Groq API Key ကို သိမ်းဆည်းပြီးပါပြီ။"
+                            )
+                        },
+                        onTestGroqConnection = viewModel::testGroqConnection,
+                        onSaveAssemblyKey = { key ->
+                            viewModel.updateApiKeysAndSave(
+                                transform = { it.copy(assemblyAiApiKey = key) },
+                                toastMessage = "AssemblyAI API Key ကို သိမ်းဆည်းပြီးပါပြီ။"
+                            )
+                        },
+                        onTestAssemblyConnection = viewModel::testAssemblyConnection,
+                        onSaveNaraSettings = { url, token, voice, norm ->
+                            viewModel.updateApiKeysAndSave(
+                                transform = {
+                                    it.copy(
+                                        naraGradioUrl = url.ifBlank { it.naraGradioUrl },
+                                        naraHfToken = token,
+                                        naraVoice = voice,
+                                        naraNormalizeNumbers = norm
+                                    )
+                                },
+                                toastMessage = "Nara Mini V1 Settings ကို သိမ်းဆည်းပြီးပါပြီ။"
+                            )
+                        },
                         onTestNaraConnection = viewModel::testNaraConnection,
                         onTestNaraVoice = viewModel::testNaraVoice,
                         onReplayTestAudio = viewModel::replayTestAudio

@@ -103,6 +103,29 @@ data class BrandingConfig(
     val watermarkAlpha: Float = 0.85f
 )
 
+enum class ProviderConnectionStatus(val label: String) {
+    NOT_TESTED("Not Tested"),
+    TESTING("Testing..."),
+    CONNECTED("Connected ✓"),
+    ERROR("Connection Error")
+}
+
+data class ApiProvidersDiagnosticsState(
+    val groqStatus: ProviderConnectionStatus = ProviderConnectionStatus.NOT_TESTED,
+    val groqMessage: String = "Not tested yet",
+    val isTestingGroq: Boolean = false,
+    val assemblyStatus: ProviderConnectionStatus = ProviderConnectionStatus.NOT_TESTED,
+    val assemblyMessage: String = "Not tested yet",
+    val isTestingAssembly: Boolean = false
+)
+
+enum class EditorBottomTab(val label: String) {
+    SUBTITLES("Subtitles"),
+    VOICE("Voice"),
+    WATERMARK("Watermark"),
+    API_KEYS("API Keys")
+}
+
 enum class EditorToolTab {
     NONE,
     SUBTITLE_STYLE,

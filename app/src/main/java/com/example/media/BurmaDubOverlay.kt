@@ -40,8 +40,6 @@ class BurmaDubOverlay(
         runCatching { ResourcesCompat.getFont(context, R.font.noto_sans_myanmar) }.getOrNull()
             ?: Typeface.DEFAULT
 
-    private val circularLogoBitmap: Bitmap? = loadCircularLogoBitmap(context, brandingConfig.logoUriString)
-
     private val fillTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = myanmarTypeface
         isFakeBoldText = subtitleStyle.isBold
@@ -70,12 +68,6 @@ class BurmaDubOverlay(
         color = Color.argb(85, 255, 255, 255)
     }
 
-    private val logoBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 4f
-        color = Color.argb(210, 255, 255, 255)
-    }
-
     override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         val w = canvas.width.toFloat().coerceAtLeast(1f)
@@ -90,21 +82,6 @@ class BurmaDubOverlay(
             val cy = (h * blurConfig.verticalPositionFraction).coerceIn(bh / 2f, h - bh / 2f)
             val rect = RectF(cx - bw / 2f, cy - bh / 2f, cx + bw / 2f, cy + bh / 2f)
             canvas.drawRoundRect(rect, 22f, 22f, frostBorderPaint)
-        }
-
-        // 2. Circular Logo at user-dragged position
-        circularLogoBitmap?.let { bmp ->
-            val targetDiameter = (w * brandingConfig.logoSizeFraction).coerceIn(48f, w * 0.4f)
-            val cx = (w * brandingConfig.logoXFraction).coerceIn(targetDiameter / 2f, w - targetDiameter / 2f)
-            val cy = (h * brandingConfig.logoYFraction).coerceIn(targetDiameter / 2f, h - targetDiameter / 2f)
-            val destRect = RectF(
-                cx - targetDiameter / 2f,
-                cy - targetDiameter / 2f,
-                cx + targetDiameter / 2f,
-                cy + targetDiameter / 2f
-            )
-            canvas.drawBitmap(bmp, null, destRect, null)
-            canvas.drawCircle(cx, cy, targetDiameter / 2f, logoBorderPaint)
         }
 
         // 3. Watermark text at user-dragged position

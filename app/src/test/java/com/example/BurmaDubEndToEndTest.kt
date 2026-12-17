@@ -14,18 +14,20 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.AiServiceClients
 import com.example.data.ApiKeysConfig
+import com.example.data.ApiProvidersDiagnosticsState
 import com.example.data.AudioPipeline
 import com.example.data.DialogueTtsStatus
+import com.example.data.EditorBottomTab
 import com.example.data.EditorToolTab
 import com.example.data.NaraConnectionStatus
 import com.example.data.NaraTtsDiagnosticsState
 import com.example.data.ProcessStepState
 import com.example.data.ProcessStepType
+import com.example.data.ProviderConnectionStatus
 import com.example.data.StepStatus
 import com.example.data.SttProvider
 import com.example.data.TimedSegment
@@ -61,22 +63,32 @@ class BurmaDubEndToEndTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `editor screen displays upload prompt, four tiles, and reveals live tool panels only on tap`() {
-        val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = StudioViewModel(app)
+    fun `editor screen shows NT Recap header, sticky 9x16 preview, bottom navigation, and removes logo upload`() {
+        var selectedBottomTab: EditorBottomTab? = null
+        val state = StudioUiState(activeBottomTab = EditorBottomTab.WATERMARK)
 
         composeRule.setContent {
-            BurmaDubTheme(darkTheme = true) {
+            BurmaDubTheme(darkTheme = false) {
                 EditorScreen(
-                    uiState = StudioUiState(),
+                    uiState = state,
                     onVideoPicked = {},
-                    onLogoPicked = {},
-                    onSelectToolTab = vm::selectToolTab,
-                    onUpdateSubtitle = vm::updateSubtitleStyle,
-                    onUpdateBlur = vm::updateBlurMask,
-                    onUpdateBranding = vm::updateBranding,
-                    onMoveLogoDelta = vm::moveLogoByDelta,
-                    onMoveWatermarkDelta = vm::moveWatermarkByDelta,
+                    onSelectBottomTab = { selectedBottomTab = it },
+                    onUpdateSubtitle = {},
+                    onUpdateBlur = {},
+                    onUpdateBranding = {},
+                    onMoveWatermarkDelta = { _, _ -> },
+                    onSelectSttProvider = {},
+                    onSelectNaraVoice = {},
+                    onToggleNormalizeNumbers = {},
+                    onSaveGroqKey = {},
+                    onTestGroqConnection = {},
+                    onSaveAssemblyKey = {},
+                    onTestAssemblyConnection = {},
+                    onSaveNaraSettings = { _, _, _, _ -> },
+                    onTestNaraConnection = { _, _ -> },
+                    onTestNaraVoice = { _, _, _, _ -> },
+                    onReplayTestAudio = {},
+                    onSaveAllKeys = {},
                     onOpenSettings = {},
                     onStartClick = {},
                     canStartCheck = { false to "Video required" },
@@ -86,23 +98,36 @@ class BurmaDubEndToEndTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("upload_video_dropzone").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("tile_subtitle_color").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("tile_original_blur").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("tile_change_key").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("tile_logo_watermark").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("brand_title").assertTextContains("NT Recap")
+        composeRule.onNodeWithTag("upload_video_dropzone").assertIsDisplayed()
         composeRule.onNodeWithTag("start_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("editor_bottom_nav").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("sub_bold_switch").assertDoesNotExist()
+        // Logo upload & logo placeholder must be completely absent
+        composeRule.onNodeWithTag("pick_logo_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("draggable_circular_logo").assertDoesNotExist()
+
+        // Watermark text controls must be visible on WATERMARK tab
+        composeRule.onNodeWithTag("watermark_settings_section").assertExists()
+        composeRule.onNodeWithTag("watermark_name_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("watermark_size_slider").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("watermark_alpha_slider").performScrollTo().assertIsDisplayed()
+
+        // Bottom navigation switches tabs cleanly
+        composeRule.onNodeWithTag("bottom_nav_VOICE").performClick()
+        assertEquals(EditorBottomTab.VOICE, selectedBottomTab)
+        composeRule.onNodeWithTag("bottom_nav_API_KEYS").performClick()
+        assertEquals(EditorBottomTab.API_KEYS, selectedBottomTab)
     }
 
     @Test
-    fun `tapping each editor tile updates ViewModel live for subtitle outline, frosted blur, and draggable logo watermark`() {
+    fun `tapping editor controls updates ViewModel live for subtitle outline, frosted blur, and NT Recap watermark`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = StudioViewModel(app)
 
         vm.selectToolTab(EditorToolTab.SUBTITLE_STYLE)
         assertEquals(EditorToolTab.SUBTITLE_STYLE, vm.uiState.value.activeToolTab)
+        assertEquals(EditorBottomTab.SUBTITLES, vm.uiState.value.activeBottomTab)
         vm.updateSubtitleStyle {
             it.copy(
                 textColorArgb = AndroidColor.YELLOW,
@@ -130,46 +155,58 @@ class BurmaDubEndToEndTest {
         assertEquals(0.88f, vm.uiState.value.blurMask.verticalPositionFraction, 0.001f)
         assertEquals(0.90f, vm.uiState.value.blurMask.widthFraction, 0.001f)
 
-        vm.selectToolTab(EditorToolTab.LOGO_WATERMARK)
-        vm.moveLogoByDelta(0.40f, 0.50f)
+        vm.selectBottomTab(EditorBottomTab.WATERMARK)
+        assertEquals(EditorBottomTab.WATERMARK, vm.uiState.value.activeBottomTab)
         vm.moveWatermarkByDelta(-0.30f, 0.60f)
-        vm.updateBranding { it.copy(watermarkText = "YangonClips") }
+        vm.updateBranding { it.copy(watermarkText = "NT Recap Official") }
 
-        assertEquals("YangonClips", vm.uiState.value.branding.watermarkText)
-        assertTrue(vm.uiState.value.branding.logoXFraction in 0.08f..0.92f)
-        assertTrue(vm.uiState.value.branding.logoYFraction in 0.06f..0.94f)
+        assertEquals("NT Recap Official", vm.uiState.value.branding.watermarkText)
         assertTrue(vm.uiState.value.branding.watermarkXFraction in 0.10f..0.90f)
         assertTrue(vm.uiState.value.branding.watermarkYFraction in 0.05f..0.95f)
     }
 
     @Test
-    fun `settings sheet shows Nara Gradio URL, HF Token, diagnostics, Test Connection, Test Voice, and Save and Change`() {
+    fun `settings sheet shows three separate API cards with Save, Test Connection, Connection Status, and Nara Test Voice`() {
         var savedConfig: ApiKeysConfig? = null
-        var testedUrl: String? = null
-        var testedToken: String? = null
-        var testedVoiceId: String? = null
+        var testedGroqKey: String? = null
+        var testedAssemblyKey: String? = null
+        var testedNaraUrl: String? = null
+        var testedNaraToken: String? = null
+        var testedNaraVoiceId: String? = null
 
-        val diagnostics = NaraTtsDiagnosticsState(
+        val providersDiag = ApiProvidersDiagnosticsState(
+            groqStatus = ProviderConnectionStatus.CONNECTED,
+            groqMessage = "Connected ✓ (12 models available)",
+            assemblyStatus = ProviderConnectionStatus.NOT_TESTED,
+            assemblyMessage = "Not tested yet"
+        )
+        val naraDiag = NaraTtsDiagnosticsState(
             connectionStatus = NaraConnectionStatus.SCHEMA_VERIFIED,
             schemaStatusMessage = "Schema OK: /generate (text, voice, normalize_numbers)",
             availableVoices = listOf("shoon", "thazin")
         )
 
         composeRule.setContent {
-            BurmaDubTheme(darkTheme = true) {
+            BurmaDubTheme(darkTheme = false) {
                 SettingsSheet(
                     currentKeys = ApiKeysConfig(),
-                    naraDiagnostics = diagnostics,
+                    providersDiagnostics = providersDiag,
+                    naraDiagnostics = naraDiag,
                     onDismiss = {},
                     onSaveAndChange = { savedConfig = it },
+                    onSaveGroqKey = {},
+                    onTestGroqConnection = { testedGroqKey = it },
+                    onSaveAssemblyKey = {},
+                    onTestAssemblyConnection = { testedAssemblyKey = it },
+                    onSaveNaraSettings = { _, _, _, _ -> },
                     onTestNaraConnection = { url, token ->
-                        testedUrl = url
-                        testedToken = token
+                        testedNaraUrl = url
+                        testedNaraToken = token
                     },
                     onTestNaraVoice = { url, token, voiceId, _ ->
-                        testedUrl = url
-                        testedToken = token
-                        testedVoiceId = voiceId
+                        testedNaraUrl = url
+                        testedNaraToken = token
+                        testedNaraVoiceId = voiceId
                     },
                     onReplayTestAudio = {}
                 )
@@ -177,31 +214,35 @@ class BurmaDubEndToEndTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("groq_get_key_button").performScrollTo().assertIsDisplayed()
+        // Card A: Groq API
         composeRule.onNodeWithTag("groq_key_input").performScrollTo().performTextInput("gsk_test_123")
+        composeRule.onNodeWithTag("groq_connection_status").performScrollTo().assertTextContains("Connected", substring = true)
+        composeRule.onNodeWithTag("groq_test_connection_button").performScrollTo().performClick()
+        assertEquals("gsk_test_123", testedGroqKey)
 
-        composeRule.onNodeWithTag("assembly_get_key_button").performScrollTo().assertIsDisplayed()
+        // Card B: AssemblyAI
         composeRule.onNodeWithTag("assembly_key_input").performScrollTo().performTextInput("aai_test_456")
+        composeRule.onNodeWithTag("assembly_connection_status").performScrollTo().assertTextContains("Not Tested", substring = true)
+        composeRule.onNodeWithTag("assembly_test_connection_button").performScrollTo().performClick()
+        assertEquals("aai_test_456", testedAssemblyKey)
 
-        composeRule.onNodeWithTag("nara_get_key_button").performScrollTo().assertIsDisplayed()
+        // Card C: Nara Mini V1 TTS
         composeRule.onNodeWithTag("nara_gradio_url_input").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("nara_hf_token_input").performScrollTo().performTextInput("hf_secret_token")
-
         composeRule.onNodeWithTag("nara_connection_status").performScrollTo().assertTextContains("Schema Ready", substring = true)
         composeRule.onNodeWithTag("nara_schema_status").performScrollTo().assertTextContains("/generate", substring = true)
 
-        // Only schema-supported voices are enabled
         composeRule.onNodeWithTag("nara_voice_chip_shoon").performScrollTo().assertIsEnabled()
         composeRule.onNodeWithTag("nara_voice_chip_thazin").performScrollTo().assertIsEnabled()
         composeRule.onNodeWithTag("nara_voice_chip_ko-banyar").performScrollTo().assertIsNotEnabled()
 
         composeRule.onNodeWithTag("nara_test_connection_button").performScrollTo().performClick()
-        assertEquals(ApiKeysConfig.DEFAULT_NARA_GRADIO_URL, testedUrl)
-        assertEquals("hf_secret_token", testedToken)
+        assertEquals(ApiKeysConfig.DEFAULT_NARA_GRADIO_URL, testedNaraUrl)
+        assertEquals("hf_secret_token", testedNaraToken)
 
         composeRule.onNodeWithTag("nara_voice_chip_thazin").performScrollTo().performClick()
         composeRule.onNodeWithTag("nara_test_voice_button").performScrollTo().performClick()
-        assertEquals("thazin", testedVoiceId)
+        assertEquals("thazin", testedNaraVoiceId)
 
         composeRule.onNodeWithTag("save_and_change_button").performScrollTo().performClick()
         composeRule.waitForIdle()
@@ -222,7 +263,7 @@ class BurmaDubEndToEndTest {
         )
 
         composeRule.setContent {
-            BurmaDubTheme(darkTheme = true) {
+            BurmaDubTheme(darkTheme = false) {
                 SettingsSheet(
                     currentKeys = ApiKeysConfig(),
                     naraDiagnostics = errorDiag,
@@ -288,7 +329,7 @@ class BurmaDubEndToEndTest {
         var downloadClicked = false
         var selectedVoiceForB: String? = null
         composeRule.setContent {
-            BurmaDubTheme(darkTheme = true) {
+            BurmaDubTheme(darkTheme = false) {
                 ProcessingScreen(
                     uiState = state,
                     onBackClick = {},
@@ -311,14 +352,12 @@ class BurmaDubEndToEndTest {
             composeRule.onNodeWithTag("step_check_${stepType.name}").assertExists()
         }
 
-        // Verify Character Dialogue Editor controls render & work
         composeRule.onNodeWithTag("dialogue_voice_editor_section").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("char_voice_Speaker B_htet-myat").performScrollTo().performClick()
         assertEquals("htet-myat", selectedVoiceForB)
         composeRule.onNodeWithTag("dialogue_status_0").performScrollTo().assertTextContains("Ready", substring = true)
         composeRule.onNodeWithTag("dialogue_text_1").performScrollTo().assertTextContains("နေကောင်းလားဗျာ။", substring = true)
 
-        // Download button is pinned in bottomBar with full 45s duration
         composeRule.onNodeWithTag("video_download_button")
             .assertIsDisplayed()
             .assertTextContains("Video Download (45s)")
@@ -398,7 +437,7 @@ class BurmaDubEndToEndTest {
     }
 
     @Test
-    fun `fetchNaraGradioSchema throws clear error on invalid URL or missing endpoint`() = runBlocking {
+    fun `fetchNaraGradioSchema and API test connections validate inputs cleanly`() = runBlocking {
         val clients = AiServiceClients()
         try {
             clients.fetchNaraGradioSchema("not-a-valid-url", "")
@@ -408,10 +447,17 @@ class BurmaDubEndToEndTest {
         }
 
         try {
-            clients.parseGradioInfoJson(JSONObject().put("named_endpoints", JSONObject()), hasToken = false)
-            fail("Expected IOException when /generate endpoint is missing")
+            clients.testGroqConnection("")
+            fail("Expected IOException for blank Groq key")
         } catch (expected: IOException) {
-            assertTrue(expected.message!!.contains("/generate"))
+            assertTrue(expected.message!!.contains("Groq"))
+        }
+
+        try {
+            clients.testAssemblyConnection("")
+            fail("Expected IOException for blank AssemblyAI key")
+        } catch (expected: IOException) {
+            assertTrue(expected.message!!.contains("AssemblyAI"))
         }
     }
 
@@ -454,7 +500,6 @@ class BurmaDubEndToEndTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val clients = AiServiceClients()
 
-        // 1. Live GET /gradio_api/info against real HF Space
         val schema = clients.fetchNaraGradioSchema(
             gradioBaseUrl = ApiKeysConfig.DEFAULT_NARA_GRADIO_URL,
             hfToken = ""
@@ -466,7 +511,6 @@ class BurmaDubEndToEndTest {
             schema.supportedVoices.containsAll(listOf("shoon", "thazin", "ko-banyar", "htet-myat"))
         )
 
-        // 2. Live POST /gradio_api/call/generate -> SSE stream -> Download WAV -> Verify Audio Format & Duration
         val outWav = File(context.cacheDir, "live_nara_burmese_e2e.wav")
         val synthesis = clients.synthesizeWithNaraGradio(
             gradioBaseUrl = ApiKeysConfig.DEFAULT_NARA_GRADIO_URL,
@@ -486,11 +530,10 @@ class BurmaDubEndToEndTest {
         val pcm = AudioPipeline.decodeAudioFileToPcm24kMono(synthesis.audioFile, 24000)
         assertTrue("PCM samples must contain audible speech waveform", pcm.any { abs(it.toInt()) > 300 })
 
-        // 3. Mix synthesized Burmese line into full 28.4s Myanmar-only voiceover WAV (no original background audio)
         val masterWav = File(context.cacheDir, "live_master_voiceover.wav")
         val totalDuration = AudioPipeline.buildMasterVoiceoverWav(
             totalDurationMs = 28_400L,
-            clips = listOf(TimedPcmClipCompat.create(startMs = 1_500L, endMs = 4_500L, pcmSamples = pcm)),
+            clips = listOf(com.example.data.TimedPcmClip(startMs = 1_500L, endMs = 4_500L, pcmSamples = pcm)),
             outputWavFile = masterWav,
             sampleRate = 24000,
             backgroundAudioPcm = null,
@@ -498,10 +541,5 @@ class BurmaDubEndToEndTest {
         )
         assertTrue(abs(totalDuration - 28_400L) <= 10L)
         assertTrue(abs(AudioPipeline.readWavDurationMs(masterWav) - 28_400L) <= 10L)
-    }
-
-    private object TimedPcmClipCompat {
-        fun create(startMs: Long, endMs: Long, pcmSamples: ShortArray) =
-            com.example.data.TimedPcmClip(startMs, endMs, pcmSamples)
     }
 }

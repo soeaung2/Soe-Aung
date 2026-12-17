@@ -9,16 +9,19 @@ import androidx.media3.common.util.UnstableApi
 import com.example.data.AiServiceClients
 import com.example.data.ApiKeyRepository
 import com.example.data.ApiKeysConfig
+import com.example.data.ApiProvidersDiagnosticsState
 import com.example.data.AudioPipeline
 import com.example.data.BlurMaskConfig
 import com.example.data.BrandingConfig
 import com.example.data.DialogueTtsStatus
+import com.example.data.EditorBottomTab
 import com.example.data.EditorToolTab
 import com.example.data.NaraConnectionStatus
 import com.example.data.NaraTtsDiagnosticsState
 import com.example.data.NaraVoice
 import com.example.data.ProcessStepState
 import com.example.data.ProcessStepType
+import com.example.data.ProviderConnectionStatus
 import com.example.data.StepStatus
 import com.example.data.SttProvider
 import com.example.data.SubtitleStyleConfig
@@ -39,12 +42,14 @@ import java.io.File
 
 data class StudioUiState(
     val apiKeys: ApiKeysConfig = ApiKeysConfig(),
+    val apiProvidersDiagnostics: ApiProvidersDiagnosticsState = ApiProvidersDiagnosticsState(),
     val naraDiagnostics: NaraTtsDiagnosticsState = NaraTtsDiagnosticsState(),
     val selectedVideoUri: Uri? = null,
     val videoDurationMs: Long = 0L,
     val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
     val blurMask: BlurMaskConfig = BlurMaskConfig(),
     val branding: BrandingConfig = BrandingConfig(),
+    val activeBottomTab: EditorBottomTab = EditorBottomTab.SUBTITLES,
     val activeToolTab: EditorToolTab = EditorToolTab.NONE,
     val isSettingsOpen: Boolean = false,
     val settingsSavedToast: String? = null,
@@ -128,6 +133,92 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             runCatching { repo.saveApiKeys(newConfig) }
+        }
+    }
+
+    fun updateApiKeysAndSave(transform: (ApiKeysConfig) -> ApiKeysConfig, toastMessage: String = "API Settings ကို သိမ်းဆည်းပြီးပါပြီ။") {
+        keysModifiedInSession = true
+        val updated = transform(_uiState.value.apiKeys)
+        _uiState.update {
+            it.copy(
+                apiKeys = updated,
+                settingsSavedToast = toastMessage
+            )
+        }
+        viewModelScope.launch {
+            runCatching { repo.saveApiKeys(updated) }
+        }
+    }
+
+    fun testGroqConnection(groqKey: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    apiProvidersDiagnostics = it.apiProvidersDiagnostics.copy(
+                        isTestingGroq = true,
+                        groqStatus = ProviderConnectionStatus.TESTING,
+                        groqMessage = "Connecting to Groq API..."
+                    )
+                )
+            }
+            try {
+                val msg = aiClients.testGroqConnection(groqKey)
+                _uiState.update {
+                    it.copy(
+                        apiProvidersDiagnostics = it.apiProvidersDiagnostics.copy(
+                            isTestingGroq = false,
+                            groqStatus = ProviderConnectionStatus.CONNECTED,
+                            groqMessage = msg
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        apiProvidersDiagnostics = it.apiProvidersDiagnostics.copy(
+                            isTestingGroq = false,
+                            groqStatus = ProviderConnectionStatus.ERROR,
+                            groqMessage = t.message ?: "Groq API ချိတ်ဆက်မှု မအောင်မြင်ပါ။"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun testAssemblyConnection(assemblyKey: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    apiProvidersDiagnostics = it.apiProvidersDiagnostics.copy(
+                        isTestingAssembly = true,
+                        assemblyStatus = ProviderConnectionStatus.TESTING,
+                        assemblyMessage = "Connecting to AssemblyAI..."
+                    )
+                )
+            }
+            try {
+                val msg = aiClients.testAssemblyConnection(assemblyKey)
+                _uiState.update {
+                    it.copy(
+                        apiProvidersDiagnostics = it.apiProvidersDiagnostics.copy(
+                            isTestingAssembly = false,
+                            assemblyStatus = ProviderConnectionStatus.CONNECTED,
+                            assemblyMessage = msg
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        apiProvidersDiagnostics = it.apiProvidersDiagnostics.copy(
+                            isTestingAssembly = false,
+                            assemblyStatus = ProviderConnectionStatus.ERROR,
+                            assemblyMessage = t.message ?: "AssemblyAI ချိတ်ဆက်မှု မအောင်မြင်ပါ။"
+                        )
+                    )
+                }
+            }
         }
     }
 
@@ -327,14 +418,37 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun selectBottomTab(tab: EditorBottomTab) {
+        _uiState.update { state ->
+            val mappedTool = when (tab) {
+                EditorBottomTab.SUBTITLES -> EditorToolTab.SUBTITLE_STYLE
+                EditorBottomTab.WATERMARK -> EditorToolTab.LOGO_WATERMARK
+                EditorBottomTab.API_KEYS -> EditorToolTab.API_KEYS
+                EditorBottomTab.VOICE -> EditorToolTab.NONE
+            }
+            state.copy(activeBottomTab = tab, activeToolTab = mappedTool)
+        }
+    }
+
     fun selectToolTab(tab: EditorToolTab) {
         if (tab == EditorToolTab.API_KEYS) {
-            _uiState.update { it.copy(isSettingsOpen = true, activeToolTab = EditorToolTab.NONE) }
+            _uiState.update {
+                it.copy(
+                    isSettingsOpen = true,
+                    activeBottomTab = EditorBottomTab.API_KEYS,
+                    activeToolTab = EditorToolTab.NONE
+                )
+            }
             return
         }
         _uiState.update { current ->
             val next = if (current.activeToolTab == tab) EditorToolTab.NONE else tab
-            current.copy(activeToolTab = next)
+            val nextBottom = when (tab) {
+                EditorToolTab.SUBTITLE_STYLE, EditorToolTab.ORIGINAL_BLUR -> EditorBottomTab.SUBTITLES
+                EditorToolTab.LOGO_WATERMARK -> EditorBottomTab.WATERMARK
+                else -> current.activeBottomTab
+            }
+            current.copy(activeToolTab = next, activeBottomTab = nextBottom)
         }
     }
 
@@ -540,12 +654,29 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 updateStep(activeStep, StepStatus.COMPLETED, "အသံဖိုင် (${formatSec(fullDurationMs)}) ထုတ်ယူပြီးပါပြီ")
                 _uiState.update { it.copy(overallPercent = 24) }
 
-                // Step 3: TRANSCRIBE
+                // Step 3: TRANSCRIBE (with automatic AssemblyAI 429 rate-limit fallback to Groq Whisper)
                 activeStep = ProcessStepType.TRANSCRIBE
                 updateStep(activeStep, StepStatus.IN_PROGRESS, "${keys.sttProvider.displayName} ဖြင့် စာသားနှင့် Speaker ဖော်နေသည်...")
                 val rawSegments = when (keys.sttProvider) {
-                    SttProvider.ASSEMBLY_AI -> aiClients.transcribeWithAssemblyAi(extractedWav, keys.assemblyAiApiKey) { msg ->
-                        updateStep(ProcessStepType.TRANSCRIBE, StepStatus.IN_PROGRESS, msg)
+                    SttProvider.ASSEMBLY_AI -> {
+                        try {
+                            aiClients.transcribeWithAssemblyAi(extractedWav, keys.assemblyAiApiKey) { msg ->
+                                updateStep(ProcessStepType.TRANSCRIBE, StepStatus.IN_PROGRESS, msg)
+                            }
+                        } catch (t: Throwable) {
+                            val isRateLimit = t.message?.contains("429") == true ||
+                                t.message?.contains("Too many requests", ignoreCase = true) == true
+                            if (isRateLimit && keys.groqApiKey.isNotBlank()) {
+                                updateStep(
+                                    ProcessStepType.TRANSCRIBE,
+                                    StepStatus.IN_PROGRESS,
+                                    "AssemblyAI 429 Rate Limit ဖြစ်နေသောကြောင့် Groq Whisper ဖြင့် ဆက်လက် Transcribe လုပ်နေသည်..."
+                                )
+                                aiClients.transcribeWithGroqWhisper(extractedWav, keys.groqApiKey)
+                            } else {
+                                throw t
+                            }
+                        }
                     }
                     SttProvider.GROQ_WHISPER -> aiClients.transcribeWithGroqWhisper(extractedWav, keys.groqApiKey)
                 }

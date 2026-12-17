@@ -5,40 +5,55 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PlayCircle
-import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material.icons.outlined.Title
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Title
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -46,31 +61,54 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.ApiKeysConfig
 import com.example.data.BlurMaskConfig
 import com.example.data.BrandingConfig
+import com.example.data.EditorBottomTab
 import com.example.data.EditorToolTab
+import com.example.data.NaraVoice
+import com.example.data.SttProvider
 import com.example.data.SubtitleStyleConfig
 import com.example.ui.StudioUiState
-import com.example.ui.components.ActiveToolControlsPanel
-import com.example.ui.components.FourEditorTilesBar
+import com.example.ui.components.ApiSettingsCardsColumn
+import com.example.ui.components.SubtitleSettingsSection
 import com.example.ui.components.VideoPreview9x16
-import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.components.VoiceSettingsSection
+import com.example.ui.components.WatermarkSettingsSection
+import com.example.ui.theme.CardBorderBlue
+import com.example.ui.theme.DarkNavy
+import com.example.ui.theme.LightBlue
+import com.example.ui.theme.MutedGray
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SoftBlue
+import com.example.ui.theme.SoftGreenBg
+import com.example.ui.theme.SoftGreenText
+import com.example.ui.theme.SoftSkyBlue
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorScreen(
     uiState: StudioUiState,
     onVideoPicked: (Uri) -> Unit,
-    onLogoPicked: (Uri) -> Unit,
-    onSelectToolTab: (EditorToolTab) -> Unit,
+    onSelectBottomTab: (EditorBottomTab) -> Unit,
     onUpdateSubtitle: ((SubtitleStyleConfig) -> SubtitleStyleConfig) -> Unit,
     onUpdateBlur: ((BlurMaskConfig) -> BlurMaskConfig) -> Unit,
     onUpdateBranding: ((BrandingConfig) -> BrandingConfig) -> Unit,
-    onMoveLogoDelta: (Float, Float) -> Unit,
     onMoveWatermarkDelta: (Float, Float) -> Unit,
+    onSelectSttProvider: (SttProvider) -> Unit,
+    onSelectNaraVoice: (NaraVoice) -> Unit,
+    onToggleNormalizeNumbers: (Boolean) -> Unit,
+    onSaveGroqKey: (String) -> Unit,
+    onTestGroqConnection: (String) -> Unit,
+    onSaveAssemblyKey: (String) -> Unit,
+    onTestAssemblyConnection: (String) -> Unit,
+    onSaveNaraSettings: (String, String, NaraVoice, Boolean) -> Unit,
+    onTestNaraConnection: (String, String) -> Unit,
+    onTestNaraVoice: (String, String, String, Boolean) -> Unit,
+    onReplayTestAudio: () -> Unit,
+    onSaveAllKeys: (ApiKeysConfig) -> Unit,
     onOpenSettings: () -> Unit,
     onStartClick: () -> Unit,
     canStartCheck: () -> Pair<Boolean, String?>,
@@ -85,12 +123,6 @@ fun EditorScreen(
         if (uri != null) onVideoPicked(uri)
     }
 
-    val logoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) onLogoPicked(uri)
-    }
-
     LaunchedEffect(uiState.settingsSavedToast) {
         uiState.settingsSavedToast?.let { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -100,177 +132,313 @@ fun EditorScreen(
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = PureWhite,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
-                title = {
+            Surface(
+                color = PureWhite,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "NT Recap",
-                                style = MaterialTheme.typography.titleLarge
+                                style = MaterialTheme.typography.titleLarge,
+                                color = DarkNavy,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("brand_title")
                             )
                             Text(
                                 text = "${uiState.apiKeys.sttProvider.displayName} • Groq • Nara Mini V1",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (uiState.apiKeys.hasRequiredKeys()) {
-                                    EmeraldSuccess
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MutedGray,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = if (uiState.apiKeys.hasRequiredKeys()) SoftGreenBg else SoftSkyBlue
+                            ) {
+                                Text(
+                                    text = if (uiState.apiKeys.hasRequiredKeys()) "API Ready" else "Setup Keys",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (uiState.apiKeys.hasRequiredKeys()) SoftGreenText else SoftBlue,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onOpenSettings,
+                                modifier = Modifier.testTag("settings_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = "API Settings",
+                                    tint = DarkNavy
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = CardBorderBlue, thickness = 1.dp)
+                }
+            }
+        },
+        bottomBar = {
+            Surface(
+                color = PureWhite,
+                shadowElevation = 6.dp
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = CardBorderBlue, thickness = 1.dp)
+                    NavigationBar(
+                        containerColor = PureWhite,
+                        tonalElevation = 0.dp,
+                        windowInsets = WindowInsets(0, 0, 0, 0),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .testTag("editor_bottom_nav")
+                    ) {
+                        EditorBottomTab.entries.forEach { tab ->
+                            val selected = uiState.activeBottomTab == tab
+                            val selectedIcon = when (tab) {
+                                EditorBottomTab.SUBTITLES -> Icons.Rounded.Subtitles
+                                EditorBottomTab.VOICE -> Icons.Rounded.RecordVoiceOver
+                                EditorBottomTab.WATERMARK -> Icons.Rounded.Title
+                                EditorBottomTab.API_KEYS -> Icons.Rounded.Key
+                            }
+                            val unselectedIcon = when (tab) {
+                                EditorBottomTab.SUBTITLES -> Icons.Outlined.Subtitles
+                                EditorBottomTab.VOICE -> Icons.Outlined.RecordVoiceOver
+                                EditorBottomTab.WATERMARK -> Icons.Outlined.Title
+                                EditorBottomTab.API_KEYS -> Icons.Outlined.Key
+                            }
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { onSelectBottomTab(tab) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) selectedIcon else unselectedIcon,
+                                        contentDescription = tab.label
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = SoftBlue,
+                                    selectedTextColor = SoftBlue,
+                                    indicatorColor = LightBlue,
+                                    unselectedIconColor = MutedGray,
+                                    unselectedTextColor = MutedGray
+                                ),
+                                modifier = Modifier.testTag("bottom_nav_${tab.name}")
                             )
                         }
                     }
-                },
-                actions = {
-                    if (uiState.selectedVideoUri != null) {
+                }
+            }
+        }
+    ) { innerPadding ->
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(PureWhite)
+                .padding(innerPadding)
+                .imePadding()
+        ) {
+            // Responsive Sticky 9:16 Preview Height: keeps top preview sticky without squeezing controls
+            val stickyPreviewHeight = (maxHeight * 0.32f).coerceIn(128.dp, 240.dp)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 600.dp)
+                        .fillMaxWidth()
+                        .fillMaxSize()
+                ) {
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // STICKY 9:16 Video Preview & Action Controls (Pinned at Top)
+                    VideoPreview9x16(
+                        videoUri = uiState.selectedVideoUri,
+                        videoDurationMs = uiState.videoDurationMs,
+                        subtitleStyle = uiState.subtitleStyle,
+                        blurMask = uiState.blurMask,
+                        branding = uiState.branding,
+                        activeBottomTab = uiState.activeBottomTab,
+                        highlightBlurFrame = uiState.activeToolTab == EditorToolTab.ORIGINAL_BLUR,
+                        onPickVideoClick = {
+                            videoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            )
+                        },
+                        onMoveWatermarkDelta = onMoveWatermarkDelta,
+                        maxPreviewHeight = stickyPreviewHeight
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Compact Primary Action Bar (Upload/Change Video + Start Dubbing)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         OutlinedButton(
                             onClick = {
                                 videoPicker.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                                 )
                             },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, CardBorderBlue),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier
-                                .padding(end = 4.dp)
+                                .height(48.dp)
                                 .testTag("change_video_button")
                         ) {
-                            Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Video")
+                            Icon(
+                                imageVector = if (uiState.selectedVideoUri == null) Icons.Rounded.VideoLibrary else Icons.Rounded.SwapHoriz,
+                                contentDescription = null,
+                                tint = SoftBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (uiState.selectedVideoUri == null) "Video Upload" else "Change Video",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = DarkNavy,
+                                maxLines = 1
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                val (ok, reason) = canStartCheck()
+                                if (ok) {
+                                    onStartClick()
+                                } else {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(reason ?: "စစ်ဆေးပါ")
+                                    }
+                                    if (uiState.selectedVideoUri != null && !uiState.apiKeys.hasRequiredKeys()) {
+                                        onSelectBottomTab(EditorBottomTab.API_KEYS)
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SoftBlue,
+                                contentColor = PureWhite
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("start_button")
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Start",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = PureWhite,
+                                maxLines = 1
+                            )
                         }
                     }
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Settings",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            )
-        },
-        bottomBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Button(
-                        onClick = {
-                            val (ok, reason) = canStartCheck()
-                            if (ok) {
-                                onStartClick()
-                            } else {
-                                scope.launch {
-                                    snackbarHostState.showSnackbar(reason ?: "စစ်ဆေးပါ")
-                                }
-                                if (uiState.selectedVideoUri != null && !uiState.apiKeys.hasRequiredKeys()) {
-                                    onOpenSettings()
-                                }
-                            }
-                        },
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Scrollable Tab Content Area (Never overlaps sticky preview or bottom navigation)
+                    Column(
                         modifier = Modifier
-                            .widthIn(max = 600.dp)
+                            .weight(1f)
                             .fillMaxWidth()
-                            .height(54.dp)
-                            .testTag("start_button"),
-                        shape = MaterialTheme.shapes.medium,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(Icons.Rounded.RocketLaunch, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Start",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
+                        when (uiState.activeBottomTab) {
+                            EditorBottomTab.SUBTITLES -> {
+                                SubtitleSettingsSection(
+                                    subtitleStyle = uiState.subtitleStyle,
+                                    blurMask = uiState.blurMask,
+                                    onUpdateSubtitle = onUpdateSubtitle,
+                                    onUpdateBlur = onUpdateBlur
+                                )
+                            }
+                            EditorBottomTab.VOICE -> {
+                                VoiceSettingsSection(
+                                    apiKeys = uiState.apiKeys,
+                                    naraDiagnostics = uiState.naraDiagnostics,
+                                    onSelectSttProvider = onSelectSttProvider,
+                                    onSelectNaraVoice = onSelectNaraVoice,
+                                    onToggleNormalizeNumbers = onToggleNormalizeNumbers,
+                                    onTestNaraVoice = {
+                                        onTestNaraVoice(
+                                            uiState.apiKeys.naraGradioUrl,
+                                            uiState.apiKeys.naraHfToken,
+                                            uiState.apiKeys.naraVoice.voiceId,
+                                            uiState.apiKeys.naraNormalizeNumbers
+                                        )
+                                    }
+                                )
+                            }
+                            EditorBottomTab.WATERMARK -> {
+                                WatermarkSettingsSection(
+                                    branding = uiState.branding,
+                                    onUpdateBranding = onUpdateBranding
+                                )
+                            }
+                            EditorBottomTab.API_KEYS -> {
+                                ApiSettingsCardsColumn(
+                                    currentKeys = uiState.apiKeys,
+                                    providersDiagnostics = uiState.apiProvidersDiagnostics,
+                                    naraDiagnostics = uiState.naraDiagnostics,
+                                    onSaveGroqKey = onSaveGroqKey,
+                                    onTestGroqConnection = onTestGroqConnection,
+                                    onSaveAssemblyKey = onSaveAssemblyKey,
+                                    onTestAssemblyConnection = onTestAssemblyConnection,
+                                    onSaveNaraSettings = onSaveNaraSettings,
+                                    onTestNaraConnection = onTestNaraConnection,
+                                    onTestNaraVoice = onTestNaraVoice,
+                                    onReplayTestAudio = onReplayTestAudio,
+                                    onSaveAll = onSaveAllKeys,
+                                    showSaveAllButton = true,
+                                    saveAllLabel = "Save All API Settings"
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
                     }
                 }
-            }
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 600.dp)
-                    .fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                // 9:16 Live Preview
-                VideoPreview9x16(
-                    videoUri = uiState.selectedVideoUri,
-                    videoDurationMs = uiState.videoDurationMs,
-                    subtitleStyle = uiState.subtitleStyle,
-                    blurMask = uiState.blurMask,
-                    branding = uiState.branding,
-                    activeToolTab = uiState.activeToolTab,
-                    onPickVideoClick = {
-                        videoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                        )
-                    },
-                    onMoveLogoDelta = onMoveLogoDelta,
-                    onMoveWatermarkDelta = onMoveWatermarkDelta
-                )
-
-                // Four Editor Tiles below Preview
-                FourEditorTilesBar(
-                    activeTab = uiState.activeToolTab,
-                    onSelectTab = onSelectToolTab
-                )
-
-                // Live Tool Controls Panel (only shown when a tile is clicked)
-                ActiveToolControlsPanel(
-                    activeTab = uiState.activeToolTab,
-                    subtitleStyle = uiState.subtitleStyle,
-                    blurMask = uiState.blurMask,
-                    branding = uiState.branding,
-                    onUpdateSubtitle = onUpdateSubtitle,
-                    onUpdateBlur = onUpdateBlur,
-                    onUpdateBranding = onUpdateBranding,
-                    onPickLogoClick = {
-                        logoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    }
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
             }
         }
     }

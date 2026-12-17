@@ -2,25 +2,31 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val StudioObsidian = Color(0xFF0B0E14)
-val StudioSurface = Color(0xFF131822)
-val StudioCard = Color(0xFF1A202E)
-val StudioCardElevated = Color(0xFF222A3B)
-val StudioBorder = Color(0xFF2D364C)
+// NT Recap Clean White + Soft Sky Blue Design System
+val PureWhite = Color(0xFFFFFFFF)
+val SoftSkyBlue = Color(0xFFF1F8FE)
+val SoftBlue = Color(0xFF4A9FD8)
+val SoftBlueDark = Color(0xFF2B7CB3)
+val LightBlue = Color(0xFFDCEFFD)
+val CardBorderBlue = Color(0xFFDCE8F5)
 
-val ElectricCyan = Color(0xFF22D3EE)
-val ElectricCyanDark = Color(0xFF0891B2)
-val AmberGold = Color(0xFFF59E0B)
-val EmeraldSuccess = Color(0xFF10B981)
-val CoralError = Color(0xFFEF4444)
+val DarkNavy = Color(0xFF263746)
+val MutedGray = Color(0xFF718096)
+val LightBorderGray = Color(0xFFE2E8F0)
+val PendingBgGray = Color(0xFFF8FAFC)
+val PendingIconGray = Color(0xFF94A3B8)
 
-val TextPrimary = Color(0xFFF8FAFC)
-val TextSecondary = Color(0xFF94A3B8)
-val TextMuted = Color(0xFF64748B)
+// Semantic Status Colors (Soft Green & Soft Red)
+val SoftGreen = Color(0xFF22C55E)
+val SoftGreenText = Color(0xFF15803D)
+val SoftGreenBg = Color(0xFFECFDF5)
+val SoftGreenBorder = Color(0xFFBBF7D0)
 
-// Light mode fallbacks
-val LightBackground = Color(0xFFF8FAFC)
-val LightSurface = Color(0xFFFFFFFF)
-val LightCard = Color(0xFFF1F5F9)
-val LightTextPrimary = Color(0xFF0F172A)
-val LightTextSecondary = Color(0xFF475569)
+val SoftRed = Color(0xFFEF4444)
+val SoftRedText = Color(0xFFB91C1C)
+val SoftRedBg = Color(0xFFFEF2F2)
+val SoftRedBorder = Color(0xFFFECACA)
+
+// Compatibility aliases used across screens & tests
+val EmeraldSuccess = SoftGreenText
+val CoralError = SoftRedText

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -25,15 +26,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,13 +57,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,13 +74,19 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import coil.compose.AsyncImage
 import com.example.data.BlurMaskConfig
 import com.example.data.BrandingConfig
-import com.example.data.EditorToolTab
+import com.example.data.EditorBottomTab
 import com.example.data.SubtitleStyleConfig
+import com.example.ui.theme.CardBorderBlue
+import com.example.ui.theme.DarkNavy
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.LightBlue
+import com.example.ui.theme.MutedGray
 import com.example.ui.theme.NotoSansMyanmarFamily
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SoftBlue
+import com.example.ui.theme.SoftSkyBlue
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -89,10 +98,11 @@ fun VideoPreview9x16(
     subtitleStyle: SubtitleStyleConfig,
     blurMask: BlurMaskConfig,
     branding: BrandingConfig,
-    activeToolTab: EditorToolTab,
+    activeBottomTab: EditorBottomTab,
+    highlightBlurFrame: Boolean = false,
     onPickVideoClick: () -> Unit,
-    onMoveLogoDelta: (Float, Float) -> Unit,
     onMoveWatermarkDelta: (Float, Float) -> Unit,
+    maxPreviewHeight: Dp = 250.dp,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -122,330 +132,300 @@ fun VideoPreview9x16(
         }
     }
 
-    Column(
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
+        shape = RoundedCornerShape(18.dp),
+        color = SoftSkyBlue,
+        border = BorderStroke(1.dp, CardBorderBlue),
+        shadowElevation = 2.dp
     ) {
-        Surface(
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.66f)
-                .aspectRatio(9f / 16f),
-            shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF090C12),
-            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (videoUri == null || exoPlayer == null) {
-                // Empty state upload prompt
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(onClick = onPickVideoClick)
-                        .padding(20.dp)
-                        .testTag("upload_video_dropzone"),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(64.dp)
+            // Sticky 9:16 Video Frame sized responsively so controls below remain comfortable
+            val frameWidth = (maxPreviewHeight * (9f / 16f)).coerceIn(84.dp, 175.dp)
+
+            Surface(
+                modifier = Modifier
+                    .width(frameWidth)
+                    .aspectRatio(9f / 16f),
+                shape = RoundedCornerShape(16.dp),
+                color = if (videoUri == null) PureWhite else Color(0xFF0E1726),
+                border = BorderStroke(1.dp, CardBorderBlue),
+                shadowElevation = 1.dp
+            ) {
+                if (videoUri == null || exoPlayer == null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(onClick = onPickVideoClick)
+                            .padding(12.dp)
+                            .testTag("upload_video_dropzone"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.VideoLibrary,
-                                contentDescription = "Upload Video",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(32.dp)
-                            )
+                        Surface(
+                            shape = CircleShape,
+                            color = LightBlue,
+                            modifier = Modifier.size(46.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VideoLibrary,
+                                    contentDescription = "Upload Video",
+                                    tint = SoftBlue,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "9:16 Video Upload",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = DarkNavy,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Upload တင်ပြီး Live ကြည့်ရှုပါ",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedGray,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = onPickVideoClick,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SoftBlue,
+                                contentColor = PureWhite
+                            ),
+                            modifier = Modifier.testTag("upload_video_button")
+                        ) {
+                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("ရွေးချယ်ရန်", style = MaterialTheme.typography.bodySmall, color = PureWhite)
                         }
                     }
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = "9:16 Video Upload တင်ပါ",
-                        style = MaterialTheme.typography.titleMedium,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Upload တင်လိုက်တာနဲ့ Preview မှာ Live ပြင်ဆင်နိုင်ပါမယ်",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(
-                        onClick = onPickVideoClick,
-                        modifier = Modifier.testTag("upload_video_button")
-                    ) {
-                        Text("Video ရွေးချယ်ရန်")
-                    }
-                }
-            } else {
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val density = LocalDensity.current
-                    val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-                    val heightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+                } else {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val density = LocalDensity.current
+                        val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+                        val heightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
-                    // 1. Video Layer
-                    AndroidView(
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                player = exoPlayer
-                                useController = false
-                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                            }
-                        },
-                        update = { view ->
-                            if (view.player !== exoPlayer) {
-                                view.player = exoPlayer
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                        // 1. Video Layer
+                        AndroidView(
+                            factory = { ctx ->
+                                PlayerView(ctx).apply {
+                                    player = exoPlayer
+                                    useController = false
+                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                }
+                            },
+                            update = { view ->
+                                if (view.player !== exoPlayer) {
+                                    view.player = exoPlayer
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
 
-                    // 2. Live Translucent Frosted Original-Subtitle Blur Mask ("မှုန်မှုန်အကြည်လေး")
-                    if (blurMask.enabled) {
-                        val boxW = maxWidth * blurMask.widthFraction
-                        val boxH = maxHeight * blurMask.heightFraction
-                        val centerYDp = (maxHeight * blurMask.verticalPositionFraction)
-                            .coerceIn(boxH / 2f, maxHeight - boxH / 2f)
-                        val frostAlpha = (0.18f + blurMask.frostIntensity * 0.34f).coerceIn(0.15f, 0.56f)
+                        // 2. Translucent Frosted Original-Subtitle Blur Mask
+                        if (blurMask.enabled) {
+                            val boxW = maxWidth * blurMask.widthFraction
+                            val boxH = maxHeight * blurMask.heightFraction
+                            val centerYDp = (maxHeight * blurMask.verticalPositionFraction)
+                                .coerceIn(boxH / 2f, maxHeight - boxH / 2f)
+                            val frostAlpha = (0.18f + blurMask.frostIntensity * 0.34f).coerceIn(0.15f, 0.56f)
+
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .offset(y = centerYDp - boxH / 2f)
+                                    .size(width = boxW, height = boxH)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .then(
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            Modifier.blur((6f + blurMask.frostIntensity * 14f).dp)
+                                        } else Modifier
+                                    )
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color(0xFFE2E8F0).copy(alpha = frostAlpha),
+                                                Color(0xFFCBD5E1).copy(alpha = frostAlpha * 0.85f)
+                                            )
+                                        )
+                                    )
+                                    .border(
+                                        width = if (highlightBlurFrame) 1.5.dp else 0.8.dp,
+                                        color = if (highlightBlurFrame) SoftBlue else PureWhite.copy(alpha = 0.5f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                            )
+                        }
+
+                        // 3. Live Burmese Subtitle Preview
+                        val sampleLine = "မင်္ဂလာပါ၊ နေ့စဉ်သုံး မြန်မာစကားနဲ့ အသံသွင်းကြည့်ရအောင်"
+                        val scaledSp = (subtitleStyle.fontSizeSp * 0.52f).coerceIn(9f, 20f).sp
+                        val subCenterY = maxHeight * subtitleStyle.verticalPositionFraction
+                        val textStyleBase = TextStyle(
+                            fontFamily = NotoSansMyanmarFamily,
+                            fontWeight = if (subtitleStyle.isBold) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = scaledSp,
+                            lineHeight = scaledSp * 1.3f,
+                            textAlign = TextAlign.Center
+                        )
 
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .offset(y = centerYDp - boxH / 2f)
-                                .size(width = boxW, height = boxH)
-                                .clip(RoundedCornerShape(12.dp))
-                                .then(
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                        Modifier.blur((6f + blurMask.frostIntensity * 14f).dp)
-                                    } else Modifier
-                                )
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color(0xFFE2E8F0).copy(alpha = frostAlpha),
-                                            Color(0xFFCBD5E1).copy(alpha = frostAlpha * 0.85f)
+                                .offset(y = (subCenterY - 18.dp).coerceIn(6.dp, maxHeight - 44.dp))
+                                .fillMaxWidth(0.90f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (android.graphics.Color.alpha(subtitleStyle.outlineColorArgb) > 0 && subtitleStyle.outlineWidthPx > 0.5f) {
+                                Text(
+                                    text = sampleLine,
+                                    style = textStyleBase.copy(
+                                        color = Color(subtitleStyle.outlineColorArgb),
+                                        drawStyle = Stroke(
+                                            width = subtitleStyle.outlineWidthPx * 0.55f,
+                                            join = StrokeJoin.Round
                                         )
                                     )
                                 )
-                                .border(
-                                    width = if (activeToolTab == EditorToolTab.ORIGINAL_BLUR) 1.5.dp else 0.8.dp,
-                                    color = if (activeToolTab == EditorToolTab.ORIGINAL_BLUR) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        Color.White.copy(alpha = 0.45f)
-                                    },
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                        )
-                    }
-
-                    // 3. Live Burmese Subtitle Preview (with Fill + Outline Stroke + Bold + Vertical Position)
-                    val sampleLine = "မင်္ဂလာပါ၊ ဒီနေ့ နေ့စဉ်သုံး မြန်မာစကားနဲ့ အသံသွင်းကြည့်ရအောင်နော်"
-                    val scaledSp = (subtitleStyle.fontSizeSp * 0.68f).coerceIn(11f, 28f).sp
-                    val subCenterY = maxHeight * subtitleStyle.verticalPositionFraction
-                    val textStyleBase = TextStyle(
-                        fontFamily = NotoSansMyanmarFamily,
-                        fontWeight = if (subtitleStyle.isBold) FontWeight.Bold else FontWeight.Normal,
-                        fontSize = scaledSp,
-                        lineHeight = scaledSp * 1.25f,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .offset(y = (subCenterY - 26.dp).coerceIn(8.dp, maxHeight - 60.dp))
-                            .fillMaxWidth(0.90f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        // Outline layer
-                        if (android.graphics.Color.alpha(subtitleStyle.outlineColorArgb) > 0 && subtitleStyle.outlineWidthPx > 0.5f) {
+                            }
                             Text(
                                 text = sampleLine,
-                                style = textStyleBase.copy(
-                                    color = Color(subtitleStyle.outlineColorArgb),
-                                    drawStyle = Stroke(
-                                        width = subtitleStyle.outlineWidthPx * 0.7f,
-                                        join = StrokeJoin.Round
+                                style = textStyleBase.copy(color = Color(subtitleStyle.textColorArgb))
+                            )
+                        }
+
+                        // 4. Draggable Text Watermark ONLY ("NT Recap") — Zero Logo Image / Placeholder
+                        if (branding.watermarkText.isNotBlank()) {
+                            val wmOffsetX = ((widthPx * branding.watermarkXFraction) - 38f)
+                                .roundToInt()
+                                .coerceIn(0, (widthPx - 76f).roundToInt().coerceAtLeast(0))
+                            val wmOffsetY = ((heightPx * branding.watermarkYFraction) - 14f)
+                                .roundToInt()
+                                .coerceIn(0, (heightPx - 28f).roundToInt().coerceAtLeast(0))
+
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(wmOffsetX, wmOffsetY) }
+                                    .then(
+                                        if (activeBottomTab == EditorBottomTab.WATERMARK) {
+                                            Modifier
+                                                .border(
+                                                    1.dp,
+                                                    SoftBlue.copy(alpha = 0.85f),
+                                                    RoundedCornerShape(6.dp)
+                                                )
+                                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                        } else Modifier
                                     )
+                                    .pointerInput(widthPx, heightPx) {
+                                        detectDragGestures { change, dragAmount ->
+                                            change.consume()
+                                            onMoveWatermarkDelta(dragAmount.x / widthPx, dragAmount.y / heightPx)
+                                        }
+                                    }
+                                    .testTag("draggable_watermark")
+                            ) {
+                                Text(
+                                    text = branding.watermarkText,
+                                    color = Color(branding.watermarkColorArgb),
+                                    fontSize = (branding.watermarkSizeSp * 0.58f).coerceIn(8f, 18f).sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.alpha(branding.watermarkAlpha)
                                 )
-                            )
+                            }
                         }
-                        // Fill layer
-                        Text(
-                            text = sampleLine,
-                            style = textStyleBase.copy(
-                                color = Color(subtitleStyle.textColorArgb)
-                            )
-                        )
-                    }
 
-                    // 4. Draggable Circular Logo inside 9:16 Preview
-                    val logoDiameter = (maxWidth * branding.logoSizeFraction).coerceIn(28.dp, maxWidth * 0.36f)
-                    val logoDiameterPx = with(density) { logoDiameter.toPx() }
-                    val logoOffsetX = ((widthPx * branding.logoXFraction) - logoDiameterPx / 2f)
-                        .roundToInt()
-                        .coerceIn(0, (widthPx - logoDiameterPx).roundToInt().coerceAtLeast(0))
-                    val logoOffsetY = ((heightPx * branding.logoYFraction) - logoDiameterPx / 2f)
-                        .roundToInt()
-                        .coerceIn(0, (heightPx - logoDiameterPx).roundToInt().coerceAtLeast(0))
-
-                    if (branding.logoUriString != null) {
-                        AsyncImage(
-                            model = Uri.parse(branding.logoUriString),
-                            contentDescription = "Circular Logo",
-                            contentScale = ContentScale.Crop,
+                        // 5. Crisp 9:16 Aspect & Duration Pill
+                        Surface(
+                            color = DarkNavy.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(99.dp),
                             modifier = Modifier
-                                .offset { IntOffset(logoOffsetX, logoOffsetY) }
-                                .size(logoDiameter)
-                                .clip(CircleShape)
-                                .border(
-                                    width = if (activeToolTab == EditorToolTab.LOGO_WATERMARK) 2.dp else 1.2.dp,
-                                    color = if (activeToolTab == EditorToolTab.LOGO_WATERMARK) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else Color.White.copy(alpha = 0.85f),
-                                    shape = CircleShape
-                                )
-                                .pointerInput(widthPx, heightPx) {
-                                    detectDragGestures { change, dragAmount ->
-                                        change.consume()
-                                        onMoveLogoDelta(dragAmount.x / widthPx, dragAmount.y / heightPx)
-                                    }
-                                }
-                                .testTag("draggable_circular_logo")
-                        )
-                    } else if (activeToolTab == EditorToolTab.LOGO_WATERMARK) {
-                        // Placeholder circle so user can drag & see where logo sits
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(logoOffsetX, logoOffsetY) }
-                                .size(logoDiameter)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.45f))
-                                .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                                .pointerInput(widthPx, heightPx) {
-                                    detectDragGestures { change, dragAmount ->
-                                        change.consume()
-                                        onMoveLogoDelta(dragAmount.x / widthPx, dragAmount.y / heightPx)
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AddPhotoAlternate,
-                                contentDescription = "Logo Position",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    // 5. Draggable Watermark Text inside 9:16 Preview
-                    if (branding.watermarkText.isNotBlank()) {
-                        val wmOffsetX = ((widthPx * branding.watermarkXFraction) - 55f)
-                            .roundToInt()
-                            .coerceIn(0, (widthPx - 110f).roundToInt().coerceAtLeast(0))
-                        val wmOffsetY = ((heightPx * branding.watermarkYFraction) - 20f)
-                            .roundToInt()
-                            .coerceIn(0, (heightPx - 40f).roundToInt().coerceAtLeast(0))
-
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(wmOffsetX, wmOffsetY) }
-                                .then(
-                                    if (activeToolTab == EditorToolTab.LOGO_WATERMARK) {
-                                        Modifier
-                                            .border(
-                                                1.dp,
-                                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.8f),
-                                                RoundedCornerShape(6.dp)
-                                            )
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    } else Modifier
-                                )
-                                .pointerInput(widthPx, heightPx) {
-                                    detectDragGestures { change, dragAmount ->
-                                        change.consume()
-                                        onMoveWatermarkDelta(dragAmount.x / widthPx, dragAmount.y / heightPx)
-                                    }
-                                }
-                                .testTag("draggable_watermark")
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp)
                         ) {
                             Text(
-                                text = branding.watermarkText,
-                                color = Color(branding.watermarkColorArgb),
-                                fontSize = (branding.watermarkSizeSp * 0.72f).coerceIn(10f, 24f).sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.alpha(branding.watermarkAlpha)
+                                text = "9:16 • ${formatMs(videoDurationMs)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = PureWhite,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
-                    }
-
-                    // 6. Subtle 9:16 Duration Badge
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.58f),
-                        shape = RoundedCornerShape(99.dp),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                    ) {
-                        Text(
-                            text = "9:16 • ${formatMs(videoDurationMs)}",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = JetBrainsMonoFamily
-                            ),
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
                     }
                 }
             }
-        }
 
-        // Compact Playback Scrubber below 9:16 frame when video loaded
-        if (videoUri != null && exoPlayer != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth(0.78f)
-                    .padding(top = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = {
-                        if (isPlaying) {
-                            exoPlayer.pause()
-                            isPlaying = false
-                        } else {
-                            exoPlayer.play()
-                            isPlaying = true
-                        }
-                    },
-                    modifier = Modifier.testTag("preview_play_pause")
+            // Compact Preview Controls: Play/Pause, Timeline Slider & Duration
+            if (videoUri != null && exoPlayer != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = PureWhite,
+                    border = BorderStroke(1.dp, CardBorderBlue),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (isPlaying) {
+                                    exoPlayer.pause()
+                                    isPlaying = false
+                                } else {
+                                    exoPlayer.play()
+                                    isPlaying = true
+                                }
+                            },
+                            modifier = Modifier.testTag("preview_play_pause")
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = SoftBlue
+                            )
+                        }
+                        Slider(
+                            value = if (videoDurationMs > 0) (currentPosMs.toFloat() / videoDurationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                            onValueChange = { frac ->
+                                val target = (frac * videoDurationMs).toLong()
+                                currentPosMs = target
+                                exoPlayer.seekTo(target)
+                            },
+                            colors = SliderDefaults.colors(
+                                thumbColor = SoftBlue,
+                                activeTrackColor = SoftBlue,
+                                inactiveTrackColor = LightBlue
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("preview_timeline_slider")
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "${formatMs(currentPosMs)} / ${formatMs(videoDurationMs)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MutedGray,
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .testTag("preview_duration_text")
+                        )
+                    }
                 }
-                Slider(
-                    value = if (videoDurationMs > 0) (currentPosMs.toFloat() / videoDurationMs.toFloat()).coerceIn(0f, 1f) else 0f,
-                    onValueChange = { frac ->
-                        val target = (frac * videoDurationMs).toLong()
-                        currentPosMs = target
-                        exoPlayer.seekTo(target)
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "${formatMs(currentPosMs)}/${formatMs(videoDurationMs)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
     }
