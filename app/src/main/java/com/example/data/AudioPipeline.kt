@@ -570,14 +570,8 @@ object AudioPipeline {
         val effectiveSpeechBaseScale = safeSpeed * safeVoiceTempo
         val scaledDurationMs = kotlin.math.round(totalDurationMs.toDouble() / safeSpeed).toLong().coerceAtLeast(1000L)
         val totalSamples = ((scaledDurationMs * sampleRate) / 1000L).toInt().coerceAtLeast(sampleRate)
-        val mixBuffer = FloatArray(totalSamples)
-
-        if (backgroundAudioPcm != null && backgroundAudioPcm.isNotEmpty() && backgroundGain > 0f) {
-            val copyLen = minOf(totalSamples, backgroundAudioPcm.size)
-            for (i in 0 until copyLen) {
-                mixBuffer[i] = backgroundAudioPcm[i] * backgroundGain
-            }
-        }
+        val voiceBuffer = FloatArray(totalSamples)
+        val bgEnvelope = FloatArray(totalSamples) { 1.0f }
 
         val indexedSorted = clips.mapIndexed { idx, clip -> idx to clip }
             .sortedWith(compareBy({ it.second.startMs }, { it.first }))
@@ -626,6 +620,8 @@ object AudioPipeline {
         val combinedTimeScale = (effectiveSpeechBaseScale * extraOverflowScale).coerceAtLeast(1.0)
         var cursorSample = 0
         val placedWindows = mutableListOf<PlacedClipWindow>()
+        val duckRampSamples = ((sampleRate * 45) / 1000).coerceAtLeast(1)
+        val duckFloor = 0.38f
 
         for (i in prepared.indices) {
             val (origIdx, clip, pcm) = prepared[i]
@@ -669,11 +665,30 @@ object AudioPipeline {
             for (j in finalPcm.indices) {
                 val destIdx = startSample + j
                 if (destIdx >= totalSamples) break
-                val duckedBg = mixBuffer[destIdx] * 0.45f
-                mixBuffer[destIdx] = duckedBg + finalPcm[j].toFloat()
+                voiceBuffer[destIdx] += finalPcm[j].toFloat()
             }
 
-            val endSample = startSample + finalPcm.size
+            val endSample = (startSample + finalPcm.size).coerceAtMost(totalSamples)
+            // Smooth 45ms sidechain ducking envelope around Burmese speech (zero clicks)
+            val envFrom = (startSample - duckRampSamples).coerceAtLeast(0)
+            val envTo = (endSample + duckRampSamples).coerceAtMost(totalSamples)
+            for (k in envFrom until envTo) {
+                val targetEnv = when {
+                    k < startSample -> {
+                        val t = (k - envFrom).toFloat() / duckRampSamples.toFloat()
+                        1.0f - (1.0f - duckFloor) * t
+                    }
+                    k >= endSample -> {
+                        val t = (k - endSample).toFloat() / duckRampSamples.toFloat()
+                        duckFloor + (1.0f - duckFloor) * t
+                    }
+                    else -> duckFloor
+                }
+                if (targetEnv < bgEnvelope[k]) {
+                    bgEnvelope[k] = targetEnv
+                }
+            }
+
             cursorSample = endSample
             placedWindows += PlacedClipWindow(
                 segmentIndex = origIdx,
@@ -682,14 +697,268 @@ object AudioPipeline {
             )
         }
 
+        val hasBg = backgroundAudioPcm != null && backgroundAudioPcm.isNotEmpty() && backgroundGain > 0f
         val finalPcm = ShortArray(totalSamples) { idx ->
-            mixBuffer[idx].roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            val bgSample = if (hasBg && idx < backgroundAudioPcm!!.size) {
+                backgroundAudioPcm[idx].toFloat() * backgroundGain * bgEnvelope[idx]
+            } else 0f
+            val mixed = bgSample + voiceBuffer[idx]
+            val absMixed = kotlin.math.abs(mixed)
+            val limited = if (absMixed <= 28_000f) {
+                mixed
+            } else {
+                val maxOut = 31_200f
+                val compressed = 28_000f + (maxOut - 28_000f) * kotlin.math.tanh(((absMixed - 28_000f) / (maxOut - 28_000f)).toDouble()).toFloat()
+                if (mixed >= 0f) compressed else -compressed
+            }
+            limited.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
         writePcmToWav(finalPcm, sampleRate, outputWavFile)
         return SequentialAudioResult(
             totalDurationMs = (totalSamples * 1000L) / sampleRate,
             placedWindows = placedWindows
         )
+    }
+
+    /**
+     * Extracts original Music & Background Sound Effects while muting ONLY the original Dialogue:
+     * - Stereo tracks: subtracts center channel (L - R) where lead dialogue sits while retaining low bass (<165Hz)
+     *   and restoring full stereo BGM/SFX during non-dialogue intervals.
+     * - Mono/dual-mono tracks: preserves full music/SFX outside spoken dialogue windows and attenuates
+     *   midrange vocal frequencies during original dialogue intervals.
+     */
+    fun extractBackgroundMusicPcm(
+        context: Context,
+        videoUri: Uri,
+        videoDurationMs: Long,
+        dialogueWindows: List<Pair<Long, Long>>,
+        outputBgWavFile: File? = null,
+        targetSampleRate: Int = 24000
+    ): ShortArray {
+        val decoded = decodeVideoAudioStereo24k(context, videoUri, targetSampleRate) ?: return ShortArray(0)
+        val (left, right) = decoded
+        if (left.isEmpty()) return ShortArray(0)
+
+        val bgPcm = isolateBackgroundMusicBed(
+            left = left,
+            right = right,
+            sampleRate = targetSampleRate,
+            dialogueWindows = dialogueWindows
+        )
+        val targetLen = ((videoDurationMs * targetSampleRate) / 1000L).toInt().coerceAtLeast(bgPcm.size)
+        val sized = if (bgPcm.size == targetLen) bgPcm else bgPcm.copyOf(targetLen)
+        if (outputBgWavFile != null) {
+            writePcmToWav(sized, targetSampleRate, outputBgWavFile)
+        }
+        return sized
+    }
+
+    internal fun isolateBackgroundMusicBed(
+        left: FloatArray,
+        right: FloatArray?,
+        sampleRate: Int,
+        dialogueWindows: List<Pair<Long, Long>>
+    ): ShortArray {
+        val n = left.size
+        if (n == 0) return ShortArray(0)
+
+        val speechActivity = FloatArray(n)
+        val rampSamples = ((sampleRate * 60) / 1000).coerceAtLeast(1)
+        for ((rawStart, rawEnd) in dialogueWindows) {
+            val startIdx = ((rawStart.coerceAtLeast(0L) * sampleRate) / 1000L).toInt().coerceIn(0, n)
+            val endIdx = ((rawEnd.coerceAtLeast(rawStart) * sampleRate) / 1000L).toInt().coerceIn(startIdx, n)
+            val fadeInStart = (startIdx - rampSamples).coerceAtLeast(0)
+            val fadeOutEnd = (endIdx + rampSamples).coerceAtMost(n)
+            for (i in fadeInStart until fadeOutEnd) {
+                val act = when {
+                    i < startIdx -> (i - fadeInStart).toFloat() / rampSamples.toFloat()
+                    i >= endIdx -> 1.0f - ((i - endIdx).toFloat() / rampSamples.toFloat())
+                    else -> 1.0f
+                }.coerceIn(0f, 1f)
+                if (act > speechActivity[i]) speechActivity[i] = act
+            }
+        }
+
+        val hasRight = right != null && right.size == n
+        var midSq = 0.0
+        var sideSq = 0.0
+        val mid = FloatArray(n)
+        val side = FloatArray(n)
+
+        if (hasRight) {
+            val rArr = right!!
+            for (i in 0 until n) {
+                val m = 0.5f * (left[i] + rArr[i])
+                val s = 0.5f * (left[i] - rArr[i])
+                mid[i] = m
+                side[i] = s
+                midSq += m * m
+                sideSq += s * s
+            }
+        } else {
+            for (i in 0 until n) {
+                val m = left[i]
+                mid[i] = m
+                midSq += m * m
+            }
+        }
+
+        val midRms = kotlin.math.sqrt(midSq / n.toDouble())
+        val sideRms = kotlin.math.sqrt(sideSq / n.toDouble())
+        val isTrueStereo = hasRight && sideRms >= midRms * 0.06 && sideRms > 35.0
+
+        // Retain warm sub-bass / kick (<165Hz) from Mid so center-vocal removal keeps rich musical body
+        val rcTerm = 2.0 * kotlin.math.PI * 165.0
+        val lpAlpha = (rcTerm / (sampleRate.toDouble() + rcTerm)).toFloat()
+        var lpState = 0f
+
+        val rawOut = FloatArray(n)
+        var outSq = 0.0
+        for (i in 0 until n) {
+            lpState += lpAlpha * (mid[i] - lpState)
+            val speechFactor = speechActivity[i]
+            val sampleVal = if (isTrueStereo) {
+                val vocalCanceled = side[i] * 1.18f + lpState * 0.48f
+                val fullMusic = mid[i] * 0.72f + side[i] * 0.90f
+                vocalCanceled * speechFactor + fullMusic * (1.0f - speechFactor)
+            } else {
+                val vocalSuppressedMono = lpState * 0.52f + mid[i] * 0.06f
+                val fullMusicMono = mid[i] * 0.85f
+                vocalSuppressedMono * speechFactor + fullMusicMono * (1.0f - speechFactor)
+            }
+            rawOut[i] = sampleVal
+            outSq += sampleVal * sampleVal
+        }
+
+        val outRms = kotlin.math.sqrt(outSq / n.toDouble())
+        val normGain = if (outRms > 30.0) (2600.0 / outRms).coerceIn(0.45, 1.45).toFloat() else 1.0f
+        return ShortArray(n) { i ->
+            (rawOut[i] * normGain).roundToInt().coerceIn(-22_000, 22_000).toShort()
+        }
+    }
+
+    private fun decodeVideoAudioStereo24k(
+        context: Context,
+        videoUri: Uri,
+        targetSampleRate: Int = 24000
+    ): Pair<FloatArray, FloatArray?>? {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(context, videoUri, null)
+            var audioTrackIndex = -1
+            var audioFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    audioTrackIndex = i
+                    audioFormat = fmt
+                    break
+                }
+            }
+            if (audioTrackIndex == -1 || audioFormat == null) return null
+
+            extractor.selectTrack(audioTrackIndex)
+            val mime = audioFormat.getString(MediaFormat.KEY_MIME) ?: return null
+            var sourceSampleRate = if (audioFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            } else 44100
+            var sourceChannels = if (audioFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            } else 1
+
+            val codec = MediaCodec.createDecoderByType(mime)
+            val pcmByteStream = ByteArrayOutputStream()
+            try {
+                codec.configure(audioFormat, null, null, 0)
+                codec.start()
+                val bufferInfo = MediaCodec.BufferInfo()
+                var sawInputEos = false
+                var sawOutputEos = false
+                while (!sawOutputEos) {
+                    if (!sawInputEos) {
+                        val inIdx = codec.dequeueInputBuffer(10_000)
+                        if (inIdx >= 0) {
+                            val inBuf = codec.getInputBuffer(inIdx)!!
+                            val sampleSize = extractor.readSampleData(inBuf, 0)
+                            if (sampleSize < 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                sawInputEos = true
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                    val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000)
+                    when {
+                        outIdx >= 0 -> {
+                            val outBuf = codec.getOutputBuffer(outIdx)
+                            if (outBuf != null && bufferInfo.size > 0) {
+                                val chunk = ByteArray(bufferInfo.size)
+                                outBuf.position(bufferInfo.offset)
+                                outBuf.get(chunk)
+                                pcmByteStream.write(chunk)
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                sawOutputEos = true
+                            }
+                        }
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            val newFmt = codec.outputFormat
+                            if (newFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                sourceSampleRate = newFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                            }
+                            if (newFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                sourceChannels = newFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                runCatching { codec.stop() }
+                runCatching { codec.release() }
+            }
+
+            val pcmBytes = pcmByteStream.toByteArray()
+            val ch = sourceChannels.coerceAtLeast(1)
+            val totalFrames = pcmBytes.size / (2 * ch)
+            if (totalFrames <= 0) return null
+
+            val bb = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
+            val leftRaw = FloatArray(totalFrames)
+            val rightRaw = if (ch >= 2) FloatArray(totalFrames) else null
+            for (frame in 0 until totalFrames) {
+                leftRaw[frame] = bb.short.toFloat()
+                if (ch >= 2) {
+                    rightRaw!![frame] = bb.short.toFloat()
+                    for (extra in 2 until ch) {
+                        bb.short
+                    }
+                }
+            }
+            val leftResampled = resampleFloatPcm(leftRaw, sourceSampleRate, targetSampleRate)
+            val rightResampled = rightRaw?.let { resampleFloatPcm(it, sourceSampleRate, targetSampleRate) }
+            return leftResampled to rightResampled
+        } catch (_: Throwable) {
+            return null
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun resampleFloatPcm(input: FloatArray, inputRate: Int, outputRate: Int): FloatArray {
+        if (input.isEmpty() || inputRate <= 0 || outputRate <= 0 || inputRate == outputRate) return input
+        val ratio = inputRate.toDouble() / outputRate.toDouble()
+        val outLen = (input.size / ratio).roundToInt().coerceAtLeast(1)
+        return FloatArray(outLen) { i ->
+            val srcPos = i * ratio
+            val idx0 = srcPos.toInt().coerceIn(0, input.lastIndex)
+            val idx1 = (idx0 + 1).coerceIn(0, input.lastIndex)
+            val frac = (srcPos - idx0).toFloat()
+            input[idx0] * (1.0f - frac) + input[idx1] * frac
+        }
     }
 
     /**

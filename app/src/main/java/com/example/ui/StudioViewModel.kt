@@ -801,7 +801,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                 updateStep(
                                     ProcessStepType.TRANSCRIBE,
                                     StepStatus.IN_PROGRESS,
-                                    "AssemblyAI 429 Rate Limit ဖြစ်နေသောကြောင့် Groq Whisper ဖြင့် ဆက်လက် Transcribe လုပ်နေသည်..."
+                                    "စကားပြောသံများကို မြန်ဆန်စွာ စာသားပြောင်းနိုင်ရန် အရန် AI စနစ်ဖြင့် ဆက်လက်လုပ်ဆောင်နေပါသည်..."
                                 )
                                 aiClients.transcribeWithGroqWhisper(extractedWav, keys.groqApiKey)
                             } else {
@@ -985,16 +985,38 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(overallPercent = ttsProgress) }
         }
 
+        val bgMusicWav = File(workDir, "bg_music_bed_24k.wav")
+        val bgMusicPcm = withContext(Dispatchers.IO) {
+            if (bgMusicWav.exists() && bgMusicWav.length() > 44L) {
+                AudioPipeline.decodeAudioFileToPcm24kMono(bgMusicWav, 24000)
+            } else {
+                updateStep(
+                    ProcessStepType.TIMELINE_CAPTION,
+                    StepStatus.IN_PROGRESS,
+                    "မူရင်းစကားပြောသံ ဖယ်ရှားပြီး Music နှင့် Background အသံများ ထိန်းသိမ်းနေသည်..."
+                )
+                val dialogueWindows = initialSegments.map { it.startMs to it.endMs }
+                AudioPipeline.extractBackgroundMusicPcm(
+                    context = ctx,
+                    videoUri = videoUri,
+                    videoDurationMs = fullDurationMs,
+                    dialogueWindows = dialogueWindows,
+                    outputBgWavFile = bgMusicWav,
+                    targetSampleRate = 24000
+                )
+            }
+        }
+
         val masterVoiceoverWav = File(workDir, "master_voiceover_full.wav")
         val seqAudioResult = withContext(Dispatchers.IO) {
-            // Sequential non-overlapping Myanmar Voiceover: brisk energetic pace (+15%), louder presence, pitch-preserved, normal 1.0x video
+            // Sequential non-overlapping Myanmar Voiceover + original dialogue-muted Music/SFX bed
             AudioPipeline.buildSequentialVoiceoverWav(
                 totalDurationMs = fullDurationMs,
                 clips = timedClips,
                 outputWavFile = masterVoiceoverWav,
                 sampleRate = 24000,
-                backgroundAudioPcm = null,
-                backgroundGain = 0.0f,
+                backgroundAudioPcm = if (bgMusicPcm.isNotEmpty()) bgMusicPcm else null,
+                backgroundGain = if (bgMusicPcm.isNotEmpty()) 0.72f else 0.0f,
                 minGapMs = 95L,
                 playbackSpeed = RECAP_PLAYBACK_SPEED.toDouble(),
                 voiceTempo = VOICEOVER_SPEECH_TEMPO.toDouble()
@@ -1018,7 +1040,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         updateStep(
             ProcessStepType.TIMELINE_CAPTION,
             StepStatus.COMPLETED,
-            "မြန်မာအသံသီးသန့် (${formatSec(seqAudioResult.totalDurationMs)}) အစီအစဉ်တကျ သွင်းပြီးပါပြီ"
+            if (bgMusicPcm.isNotEmpty()) {
+                "မြန်မာအသံ + မူရင်း Music/BG (${formatSec(seqAudioResult.totalDurationMs)}) ချိန်ကိုက်ပြီးပါပြီ"
+            } else {
+                "မြန်မာအသံ (${formatSec(seqAudioResult.totalDurationMs)}) အစီအစဉ်တကျ သွင်းပြီးပါပြီ"
+            }
         )
 
         // Step 6: SUBTITLES

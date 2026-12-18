@@ -225,4 +225,46 @@ class AudioAndAiUnitTest {
         val peak = activeSlice.maxOf { abs(it.toInt()) }
         assertTrue("Voiceover should be noticeably louder and crisp without clipping ($peak)", peak in 6000..30_800)
     }
+
+    @Test
+    fun `isolateBackgroundMusicBed mutes center-panned dialogue while preserving stereo background music`() {
+        val sampleRate = 24000
+        val totalSamples = sampleRate * 4 // 4s
+        val left = FloatArray(totalSamples)
+        val right = FloatArray(totalSamples)
+
+        for (i in 0 until totalSamples) {
+            // Stereo music/SFX: opposite/wide phase across L & R
+            val musicL = (kotlin.math.sin(2.0 * kotlin.math.PI * 520.0 * i / sampleRate) * 2400.0).toFloat()
+            val musicR = (-kotlin.math.sin(2.0 * kotlin.math.PI * 520.0 * i / sampleRate) * 2400.0).toFloat()
+            // Centered spoken dialogue ONLY during 1.0s..2.5s (1000Hz identical on L & R)
+            val speech = if (i in sampleRate until (sampleRate * 5) / 2) {
+                (kotlin.math.sin(2.0 * kotlin.math.PI * 1000.0 * i / sampleRate) * 6500.0).toFloat()
+            } else 0f
+            left[i] = musicL + speech
+            right[i] = musicR + speech
+        }
+
+        val bg = AudioPipeline.isolateBackgroundMusicBed(
+            left = left,
+            right = right,
+            sampleRate = sampleRate,
+            dialogueWindows = listOf(1000L to 2500L)
+        )
+        assertEquals(totalSamples, bg.size)
+
+        // Check speech window (1.2s..2.2s): 520Hz music survives while centered 1000Hz dialogue is canceled!
+        // Measure zero-crossings per second: 520Hz -> ~1040 ZC/s vs 1000Hz -> ~2000 ZC/s (or rising crossings ~520 vs ~1000)
+        var risingCrossings = 0
+        val startCheck = (sampleRate * 1.2).toInt()
+        val endCheck = (sampleRate * 2.2).toInt()
+        var maxInSpeechWindow = 0
+        for (i in startCheck until endCheck - 1) {
+            if (bg[i] <= 0 && bg[i + 1] > 0) risingCrossings++
+            val a = abs(bg[i].toInt())
+            if (a > maxInSpeechWindow) maxInSpeechWindow = a
+        }
+        assertTrue("Preserved stereo background music must be clearly audible ($maxInSpeechWindow)", maxInSpeechWindow > 1500)
+        assertTrue("Dominant frequency in dialogue window must stay ~520Hz BGM, not 1000Hz dialogue (got ${risingCrossings}Hz)", risingCrossings in 480..580)
+    }
 }
