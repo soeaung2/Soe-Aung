@@ -17,7 +17,10 @@ import kotlin.math.roundToInt
 data class TimedPcmClip(
     val startMs: Long,
     val endMs: Long,
-    val pcmSamples: ShortArray
+    val pcmSamples: ShortArray,
+    val emotion: VoiceEmotion = VoiceEmotion.NEUTRAL,
+    val emotionalIntensity: Float = 0.65f,
+    val hasPauseEllipsis: Boolean = false
 )
 
 data class AudioProbeResult(
@@ -498,14 +501,15 @@ object AudioPipeline {
     /**
      * Adds subtle vocal articulation crispness ("သွက်လက်ထက်မြတ်တဲ့ အသံ") without harshness or hiss.
      */
-    fun enhanceVocalPresence(samples: ShortArray): ShortArray {
+    fun enhanceVocalPresence(samples: ShortArray, brightness: Float = 0.16f): ShortArray {
         if (samples.size < 4) return samples
+        val b = brightness.coerceIn(0.0f, 0.24f)
         val out = ShortArray(samples.size)
         out[0] = samples[0]
         var prev = samples[0].toFloat()
         for (i in 1 until samples.size) {
             val cur = samples[i].toFloat()
-            val crisp = cur + 0.16f * (cur - prev)
+            val crisp = cur + b * (cur - prev)
             out[i] = crisp.roundToInt().coerceIn(-30_800, 30_800).toShort()
             prev = cur
         }
@@ -529,8 +533,8 @@ object AudioPipeline {
         val rms = kotlin.math.sqrt(sumSq / samples.size.toDouble())
         if (rms < 120.0) return samples
 
-        val gain = (targetRms / rms).coerceIn(0.80, 2.35)
-        if (kotlin.math.abs(gain - 1.0) < 0.05) return samples
+        val gain = (targetRms / rms).coerceIn(0.65, 4.20)
+        if (kotlin.math.abs(gain - 1.0) < 0.04) return samples
 
         val knee = 23_500.0
         val maxOut = 30_800.0
@@ -546,6 +550,191 @@ object AudioPipeline {
             }
             limited.roundToInt().coerceIn(-30_800, 30_800).toShort()
         }
+    }
+
+    internal fun emotionTempoMultiplier(emotion: VoiceEmotion, intensity: Float): Double {
+        val factor = when (emotion) {
+            VoiceEmotion.URGENT -> 1.07
+            VoiceEmotion.SHOCKED -> 1.05
+            VoiceEmotion.COMMANDING, VoiceEmotion.SARCASTIC -> 1.02
+            VoiceEmotion.NEUTRAL, VoiceEmotion.QUESTION -> 1.00
+            VoiceEmotion.WARM, VoiceEmotion.PLEADING -> 0.94
+            VoiceEmotion.SAD, VoiceEmotion.QUIET_RESOLVE -> 0.90
+        }
+        val blend = (0.60 + 0.40 * intensity.coerceIn(0.35f, 1.0f))
+        return 1.0 + (factor - 1.0) * blend
+    }
+
+    internal fun emotionTargetRms(emotion: VoiceEmotion, intensity: Float): Double {
+        val base = when (emotion) {
+            VoiceEmotion.COMMANDING, VoiceEmotion.URGENT, VoiceEmotion.SHOCKED -> 8550.0
+            VoiceEmotion.SARCASTIC, VoiceEmotion.QUESTION, VoiceEmotion.NEUTRAL -> 7600.0
+            VoiceEmotion.PLEADING, VoiceEmotion.WARM -> 6750.0
+            VoiceEmotion.SAD, VoiceEmotion.QUIET_RESOLVE -> 5950.0
+        }
+        val intensityShift = (intensity.coerceIn(0.35f, 1.0f) - 0.65f) * 700.0
+        return (base + intensityShift).coerceIn(5500.0, 9100.0)
+    }
+
+    internal fun emotionPresenceBrightness(emotion: VoiceEmotion): Float = when (emotion) {
+        VoiceEmotion.COMMANDING, VoiceEmotion.URGENT, VoiceEmotion.SHOCKED, VoiceEmotion.SARCASTIC -> 0.18f
+        VoiceEmotion.NEUTRAL, VoiceEmotion.QUESTION -> 0.14f
+        VoiceEmotion.WARM, VoiceEmotion.PLEADING, VoiceEmotion.SAD, VoiceEmotion.QUIET_RESOLVE -> 0.08f
+    }
+
+    internal fun computePitchCurveValue(
+        u: Double,
+        emotion: VoiceEmotion,
+        intensity: Float
+    ): Double {
+        val keys = when (emotion) {
+            VoiceEmotion.COMMANDING -> doubleArrayOf(1.035, 1.045, 0.995, 0.950)
+            VoiceEmotion.URGENT -> doubleArrayOf(1.045, 1.070, 1.050, 1.015)
+            VoiceEmotion.SHOCKED -> doubleArrayOf(1.065, 1.075, 1.035, 1.005)
+            VoiceEmotion.QUESTION -> doubleArrayOf(0.995, 0.985, 1.025, 1.072)
+            VoiceEmotion.SARCASTIC -> doubleArrayOf(1.025, 1.060, 0.970, 1.035)
+            VoiceEmotion.PLEADING -> doubleArrayOf(1.030, 1.060, 1.015, 0.960)
+            VoiceEmotion.SAD -> doubleArrayOf(0.990, 1.010, 0.965, 0.938)
+            VoiceEmotion.QUIET_RESOLVE -> doubleArrayOf(0.980, 1.005, 0.970, 0.945)
+            VoiceEmotion.WARM -> doubleArrayOf(1.005, 1.035, 1.015, 0.975)
+            VoiceEmotion.NEUTRAL -> doubleArrayOf(1.025, 1.045, 1.000, 0.960)
+        }
+        val clampedU = u.coerceIn(0.0, 1.0)
+        val scaled = clampedU * 3.0
+        val idx = scaled.toInt().coerceIn(0, 2)
+        val localT = scaled - idx
+        val smoothT = 0.5 * (1.0 - kotlin.math.cos(kotlin.math.PI * localT))
+        val raw = keys[idx] + (keys[idx + 1] - keys[idx]) * smoothT
+        val strength = 0.55 + 0.45 * intensity.coerceIn(0.35f, 1.0f)
+        return (1.0 + (raw - 1.0) * strength).coerceIn(0.935, 1.075)
+    }
+
+    /**
+     * Applies a natural human pitch rise-and-fall prosody contour (via phase-aligned WSOLA + smooth resampling)
+     * and dynamic phrase loudness envelope while landing on [targetSamples] duration with zero drift.
+     */
+    fun shapeExpressiveProsody(
+        samples: ShortArray,
+        targetSamples: Int,
+        sampleRate: Int = 24000,
+        emotion: VoiceEmotion = VoiceEmotion.NEUTRAL,
+        intensity: Float = 0.65f
+    ): ShortArray {
+        if (samples.isEmpty() || targetSamples <= 0) return samples
+        val minProsodySamples = (sampleRate * 180) / 1000
+        if (samples.size < minProsodySamples || targetSamples < minProsodySamples) {
+            return if (targetSamples < samples.size) {
+                timeScalePreservePitch(samples, targetSamples, sampleRate)
+            } else {
+                samples
+            }
+        }
+
+        // Cumulative pitch-warp map so interPos = cumWarp[i] keeps exact syllable time alignment
+        val cumWarp = DoubleArray(targetSamples + 1)
+        for (i in 0 until targetSamples) {
+            val u = i.toDouble() / targetSamples.toDouble()
+            cumWarp[i + 1] = cumWarp[i] + computePitchCurveValue(u, emotion, intensity)
+        }
+        val interLen = cumWarp[targetSamples].roundToInt().coerceAtLeast(1)
+
+        val winLen = ((sampleRate * 24) / 1000).coerceIn(256, 1024)
+        val overlap = winLen / 2
+        val haOut = (winLen - overlap).coerceAtLeast(64)
+        val searchRadius = ((sampleRate * 8) / 1000).coerceIn(32, 220)
+        if (samples.size < winLen * 2) {
+            return if (targetSamples < samples.size) {
+                timeScalePreservePitch(samples, targetSamples, sampleRate)
+            } else {
+                samples
+            }
+        }
+
+        val hann = FloatArray(overlap) { i ->
+            (0.5 * (1.0 - kotlin.math.cos(kotlin.math.PI * i / overlap))).toFloat()
+        }
+        val interBuf = FloatArray(interLen + winLen)
+        val firstCopy = minOf(winLen, samples.size, interBuf.size)
+        for (i in 0 until firstCopy) {
+            interBuf[i] = samples[i].toFloat()
+        }
+
+        var interPos = haOut
+        var kIdx = 0
+        val maxStartIn = (samples.size - winLen).coerceAtLeast(0)
+        while (interPos < interLen) {
+            while (kIdx < targetSamples && cumWarp[kIdx] < interPos.toDouble()) {
+                kIdx++
+            }
+            val u = kIdx.toDouble() / targetSamples.toDouble()
+            val nominalIn = (u * maxStartIn).roundToInt().coerceIn(0, maxStartIn)
+            val searchMin = (nominalIn - searchRadius).coerceAtLeast(0)
+            val searchMax = (nominalIn + searchRadius).coerceAtMost(maxStartIn)
+
+            var bestOffset = nominalIn
+            var bestCorr = Double.NEGATIVE_INFINITY
+            var cand = searchMin
+            while (cand <= searchMax) {
+                var corr = 0.0
+                var k = 0
+                while (k < overlap) {
+                    corr += interBuf[interPos + k].toDouble() * samples[cand + k].toDouble()
+                    k += 2
+                }
+                if (corr > bestCorr) {
+                    bestCorr = corr
+                    bestOffset = cand
+                }
+                cand += 2
+            }
+
+            for (k in 0 until overlap) {
+                val wIn = hann[k]
+                val wOut = 1.0f - wIn
+                interBuf[interPos + k] = interBuf[interPos + k] * wOut + samples[bestOffset + k] * wIn
+            }
+            val tailLen = minOf(haOut, winLen - overlap)
+            for (k in 0 until tailLen) {
+                val dest = interPos + overlap + k
+                val src = bestOffset + overlap + k
+                if (dest < interBuf.size && src < samples.size) {
+                    interBuf[dest] = samples[src].toFloat()
+                }
+            }
+            interPos += haOut
+        }
+
+        val maxInterIdx = (interLen - 1).coerceAtLeast(0)
+        val out = ShortArray(targetSamples) { i ->
+            val srcPos = cumWarp[i].coerceIn(0.0, maxInterIdx.toDouble())
+            val idx0 = srcPos.toInt().coerceIn(0, maxInterIdx)
+            val idx1 = (idx0 + 1).coerceIn(0, maxInterIdx)
+            val frac = (srcPos - idx0).toFloat()
+            val resampled = interBuf[idx0] * (1.0f - frac) + interBuf[idx1] * frac
+
+            // Dynamic expressive phrase envelope (gentle breath swell + natural tail cadence)
+            val u = i.toDouble() / targetSamples.toDouble()
+            val swell = 1.0 + 0.06 * kotlin.math.sin(kotlin.math.PI * u)
+            val tailShape = when (emotion) {
+                VoiceEmotion.QUESTION, VoiceEmotion.SHOCKED -> if (u > 0.78) 1.0 + 0.05 * ((u - 0.78) / 0.22) else 1.0
+                VoiceEmotion.SAD, VoiceEmotion.QUIET_RESOLVE, VoiceEmotion.WARM ->
+                    if (u > 0.82) 1.0 - 0.12 * ((u - 0.82) / 0.18) else 1.0
+                else -> if (u > 0.86) 1.0 - 0.08 * ((u - 0.86) / 0.14) else 1.0
+            }
+            (resampled * swell * tailShape)
+                .roundToInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                .toShort()
+        }
+
+        val fadeLen = minOf((sampleRate * 10) / 1000, out.size / 8)
+        for (k in 0 until fadeLen) {
+            val gain = k.toFloat() / fadeLen.toFloat()
+            out[k] = (out[k] * gain).roundToInt().toShort()
+            val tailIdx = out.lastIndex - k
+            out[tailIdx] = (out[tailIdx] * gain).roundToInt().toShort()
+        }
+        return out
     }
 
     /**
@@ -578,22 +767,34 @@ object AudioPipeline {
 
         val prepared = indexedSorted.map { (origIdx, clip) ->
             val trimmed = trimSilenceWithFade(clip.pcmSamples, sampleRate)
-            val crisp = enhanceVocalPresence(trimmed)
-            val normalized = normalizeVoiceoverRms(crisp)
+            val brightness = emotionPresenceBrightness(clip.emotion)
+            val crisp = enhanceVocalPresence(trimmed, brightness = brightness)
+            val targetRms = emotionTargetRms(clip.emotion, clip.emotionalIntensity)
+            val normalized = normalizeVoiceoverRms(crisp, targetRms = targetRms)
             Triple(origIdx, clip, normalized)
         }
 
-        var gapSamples = (((minGapMs / safeSpeed).roundToInt().toLong() * sampleRate) / 1000L)
+        val baseGapSamples = (((minGapMs / safeSpeed).roundToInt().toLong() * sampleRate) / 1000L)
             .toInt()
             .coerceAtLeast(0)
+        val perPairGaps = IntArray(prepared.size) { idx ->
+            if (idx == 0) 0 else computeDramaticGapSamples(
+                prevClip = prepared[idx - 1].second,
+                nextClip = prepared[idx].second,
+                baseGapSamples = baseGapSamples,
+                sampleRate = sampleRate,
+                safeSpeed = safeSpeed
+            )
+        }
 
         var probeCursor = 0
         for (i in prepared.indices) {
             val (_, clip, pcm) = prepared[i]
             val scaledDesiredMs = kotlin.math.round(clip.startMs.toDouble() / safeSpeed).toLong()
             val desiredStart = ((scaledDesiredMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples - 1)
-            val start = if (i == 0) desiredStart else maxOf(desiredStart, probeCursor + gapSamples)
-            val baseScaledLen = (pcm.size / effectiveSpeechBaseScale).roundToInt().coerceAtLeast(1)
+            val start = if (i == 0) desiredStart else maxOf(desiredStart, probeCursor + perPairGaps[i])
+            val clipScale = effectiveSpeechBaseScale * emotionTempoMultiplier(clip.emotion, clip.emotionalIntensity)
+            val baseScaledLen = (pcm.size / clipScale).roundToInt().coerceAtLeast(1)
             probeCursor = start + baseScaledLen
         }
 
@@ -601,9 +802,15 @@ object AudioPipeline {
         var anchorAtZero = false
         if (probeCursor > totalSamples && prepared.isNotEmpty()) {
             val tightGapMs = if (prepared.size >= 18) 28L else 45L
-            gapSamples = ((tightGapMs * sampleRate) / 1000L).toInt()
-            val totalClipSamplesAtSpeed = prepared.sumOf { (it.third.size / effectiveSpeechBaseScale).roundToInt() }.coerceAtLeast(1)
-            val totalGaps = gapSamples * (prepared.size - 1)
+            val tightGapSamples = ((tightGapMs * sampleRate) / 1000L).toInt()
+            for (idx in 1 until perPairGaps.size) {
+                perPairGaps[idx] = tightGapSamples
+            }
+            val totalClipSamplesAtSpeed = prepared.sumOf {
+                val clipScale = effectiveSpeechBaseScale * emotionTempoMultiplier(it.second.emotion, it.second.emotionalIntensity)
+                (it.third.size / clipScale).roundToInt()
+            }.coerceAtLeast(1)
+            val totalGaps = tightGapSamples * (prepared.size - 1)
             val firstDesiredMs = kotlin.math.round(prepared.first().second.startMs.toDouble() / safeSpeed).toLong()
             val firstDesired = ((firstDesiredMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples - 1)
 
@@ -618,15 +825,19 @@ object AudioPipeline {
             }
         }
 
-        val combinedTimeScale = (effectiveSpeechBaseScale * extraOverflowScale).coerceAtLeast(1.0)
         // Compute remaining projected duration per clip so trailing sentences (e.g. final 15s) are NEVER starved
         val nominalScaledLengths = IntArray(prepared.size) { i ->
+            val clip = prepared[i].second
             val pcm = prepared[i].third
-            if (pcm.isEmpty()) 0 else (pcm.size / combinedTimeScale).roundToInt().coerceAtLeast(1)
+            val clipCombinedScale = (effectiveSpeechBaseScale * emotionTempoMultiplier(clip.emotion, clip.emotionalIntensity) * extraOverflowScale)
+                .coerceAtLeast(0.88)
+            if (pcm.isEmpty()) 0 else (pcm.size / clipCombinedScale).roundToInt().coerceAtLeast(1)
         }
         val suffixRemainingLen = IntArray(prepared.size + 1)
+        val suffixRemainingGaps = IntArray(prepared.size + 1)
         for (i in prepared.lastIndex downTo 0) {
             suffixRemainingLen[i] = suffixRemainingLen[i + 1] + nominalScaledLengths[i]
+            suffixRemainingGaps[i] = suffixRemainingGaps[i + 1] + (if (i < prepared.lastIndex) perPairGaps[i + 1] else 0)
         }
 
         var cursorSample = 0
@@ -649,17 +860,18 @@ object AudioPipeline {
             // Guarantee enough timeline room stays free for ALL subsequent clips
             val remainingClipsCount = prepared.size - 1 - i
             val minTailSlotSamples = (sampleRate * 3) / 10 // reserve >=300ms minimum per remaining clip
-            val reservedAfterCurrent = remainingClipsCount * (gapSamples + minTailSlotSamples)
+            val reservedGapsAfter = suffixRemainingGaps[i]
+            val reservedAfterCurrent = remainingClipsCount * minTailSlotSamples + reservedGapsAfter
             val latestAllowedStart = (totalSamples - minTailSlotSamples - reservedAfterCurrent).coerceAtLeast(cursorSample)
             val startSample = if (i == 0) {
                 minOf(desiredStart, latestAllowedStart)
             } else {
-                val seqStart = cursorSample + gapSamples
+                val seqStart = cursorSample + perPairGaps[i]
                 if (desiredStart > seqStart && desiredStart <= latestAllowedStart) desiredStart else seqStart.coerceAtMost(latestAllowedStart)
             }
             if (startSample >= totalSamples - 1) break
 
-            val remainingAudioSamples = (totalSamples - startSample - (remainingClipsCount * gapSamples)).coerceAtLeast(1)
+            val remainingAudioSamples = (totalSamples - startSample - reservedGapsAfter).coerceAtLeast(1)
             val remainingNominal = suffixRemainingLen[i].coerceAtLeast(1)
             val adaptiveTargetLen = if (remainingNominal > remainingAudioSamples) {
                 // Proportionally compress current clip so every trailing line fits up to the video end
@@ -670,11 +882,13 @@ object AudioPipeline {
                 nominalScaledLengths[i]
             }
 
-            val scaledPcm = if (adaptiveTargetLen < pcm.size) {
-                timeScalePreservePitch(pcm, adaptiveTargetLen, sampleRate)
-            } else {
-                pcm
-            }
+            val scaledPcm = shapeExpressiveProsody(
+                samples = pcm,
+                targetSamples = adaptiveTargetLen,
+                sampleRate = sampleRate,
+                emotion = clip.emotion,
+                intensity = clip.emotionalIntensity
+            )
 
             val maxAllowedHere = (totalSamples - startSample - reservedAfterCurrent).coerceAtLeast(1)
             val remainingSamples = (totalSamples - startSample).coerceAtLeast(1)
@@ -748,6 +962,27 @@ object AudioPipeline {
             totalDurationMs = (totalSamples * 1000L) / sampleRate,
             placedWindows = placedWindows
         )
+    }
+
+    private fun computeDramaticGapSamples(
+        prevClip: TimedPcmClip,
+        nextClip: TimedPcmClip,
+        baseGapSamples: Int,
+        sampleRate: Int,
+        safeSpeed: Double
+    ): Int {
+        if (baseGapSamples <= 0) return 0
+        val extraEmotionalPauseMs = when {
+            nextClip.hasPauseEllipsis || prevClip.hasPauseEllipsis -> 95L
+            nextClip.emotion in setOf(VoiceEmotion.SAD, VoiceEmotion.QUIET_RESOLVE, VoiceEmotion.SHOCKED) -> 75L
+            prevClip.emotion in setOf(VoiceEmotion.COMMANDING, VoiceEmotion.SARCASTIC) &&
+                nextClip.emotion != prevClip.emotion -> 65L
+            prevClip.emotion == VoiceEmotion.URGENT && nextClip.emotion == VoiceEmotion.URGENT -> -20L
+            else -> 0L
+        }
+        val deltaSamples = (((extraEmotionalPauseMs / safeSpeed).roundToInt().toLong() * sampleRate) / 1000L).toInt()
+        val floorSamples = ((60.0 / safeSpeed) * sampleRate / 1000.0).roundToInt()
+        return (baseGapSamples + deltaSamples).coerceAtLeast(minOf(baseGapSamples, floorSamples))
     }
 
     /**

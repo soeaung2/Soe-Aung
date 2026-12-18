@@ -641,7 +641,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { state ->
             val updated = state.timedSegments.map { seg ->
                 if (seg.index == index) {
-                    seg.copy(burmeseText = newText, ttsStatus = DialogueTtsStatus.PENDING)
+                    seg.copy(
+                        burmeseText = newText,
+                        ttsProsodyText = "",
+                        ttsStatus = DialogueTtsStatus.PENDING
+                    )
                 } else seg
             }
             state.copy(timedSegments = updated, hasPendingDialogueEdits = true)
@@ -684,7 +688,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     gradioBaseUrl = keys.naraGradioUrl,
                     hfToken = keys.naraHfToken,
                     cachedSchema = schema,
-                    text = seg.burmeseText,
+                    text = seg.effectiveTtsText,
                     voiceId = seg.assignedVoiceId,
                     normalizeNumbers = keys.naraNormalizeNumbers,
                     outputFile = outFile
@@ -950,12 +954,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 updateSegmentState(seg.index) { it.copy(ttsStatus = DialogueTtsStatus.GENERATING, ttsError = null) }
                 val ttsFile = File(workDir, "tts_${seg.index}_${System.currentTimeMillis()}.wav")
+                val ttsText = seg.effectiveTtsText
                 val result = try {
                     aiClients.synthesizeWithNaraGradio(
                         gradioBaseUrl = keys.naraGradioUrl,
                         hfToken = keys.naraHfToken,
                         cachedSchema = schema,
-                        text = seg.burmeseText,
+                        text = ttsText,
                         voiceId = seg.assignedVoiceId,
                         normalizeNumbers = keys.naraNormalizeNumbers,
                         outputFile = ttsFile
@@ -966,7 +971,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         gradioBaseUrl = keys.naraGradioUrl,
                         hfToken = keys.naraHfToken,
                         cachedSchema = schema,
-                        text = seg.burmeseText,
+                        text = ttsText,
                         voiceId = seg.assignedVoiceId,
                         normalizeNumbers = keys.naraNormalizeNumbers,
                         outputFile = ttsFile
@@ -979,7 +984,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val pcm24k = withContext(Dispatchers.IO) {
                 AudioPipeline.decodeAudioFileToPcm24kMono(audioFile, 24000)
             }
-            timedClips += TimedPcmClip(seg.startMs, seg.endMs, pcm24k)
+            timedClips += TimedPcmClip(
+                startMs = seg.startMs,
+                endMs = seg.endMs,
+                pcmSamples = pcm24k,
+                emotion = seg.emotion,
+                emotionalIntensity = seg.emotionalIntensity,
+                hasPauseEllipsis = seg.effectiveTtsText.contains("...") || seg.effectiveTtsText.contains("…")
+            )
             val updatedSeg = seg.copy(
                 ttsAudioPath = audioFile.absolutePath,
                 ttsDurationMs = measuredDurationMs,

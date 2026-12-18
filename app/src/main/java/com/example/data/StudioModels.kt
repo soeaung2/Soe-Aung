@@ -180,6 +180,37 @@ enum class DialogueTtsStatus(val label: String) {
     FAILED("Failed")
 }
 
+enum class VoiceEmotion(val tag: String) {
+    NEUTRAL("neutral"),
+    COMMANDING("commanding"),
+    SAD("sad"),
+    PLEADING("pleading"),
+    WARM("warm"),
+    SARCASTIC("sarcastic"),
+    URGENT("urgent"),
+    SHOCKED("shocked"),
+    QUESTION("question"),
+    QUIET_RESOLVE("quiet_resolve");
+
+    companion object {
+        fun fromRaw(raw: String): VoiceEmotion {
+            val normalized = raw.trim().lowercase().replace('-', '_').replace(' ', '_')
+            return when (normalized) {
+                "commanding", "authoritative", "firm", "angry", "stern", "cold", "fierce" -> COMMANDING
+                "sad", "heartbroken", "sorrow", "grief", "remorseful", "crying", "hurt", "melancholy" -> SAD
+                "pleading", "desperate", "begging", "anxious", "apologetic" -> PLEADING
+                "warm", "tender", "loving", "devoted", "affectionate", "gentle", "happy", "hopeful" -> WARM
+                "sarcastic", "smug", "cynical", "mocking", "bitter", "scornful" -> SARCASTIC
+                "urgent", "tense", "panicked", "excited", "dramatic", "intense" -> URGENT
+                "shocked", "surprised", "disbelief", "stunned", "startled" -> SHOCKED
+                "question", "curious", "confrontational", "suspicious", "doubting" -> QUESTION
+                "quiet_resolve", "determined", "calm_resolve", "resolute", "dignified", "proud" -> QUIET_RESOLVE
+                else -> NEUTRAL
+            }
+        }
+    }
+}
+
 data class TimedSegment(
     val index: Int,
     val startMs: Long,
@@ -193,7 +224,11 @@ data class TimedSegment(
     val ttsAudioPath: String? = null,
     val ttsDurationMs: Long = 0L,
     val ttsStatus: DialogueTtsStatus = DialogueTtsStatus.PENDING,
-    val ttsError: String? = null
+    val ttsError: String? = null,
+    val emotion: VoiceEmotion = VoiceEmotion.NEUTRAL,
+    val emotionalIntensity: Float = 0.65f,
+    val ttsProsodyText: String = ""
 ) {
     val durationMs: Long get() = (endMs - startMs).coerceAtLeast(150L)
+    val effectiveTtsText: String get() = ttsProsodyText.ifBlank { burmeseText }
 }

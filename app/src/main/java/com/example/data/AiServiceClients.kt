@@ -854,47 +854,67 @@ class AiServiceClients(
         }
 
         val effectiveBatchSize = batchSize.coerceIn(1, 30)
-        val translatedMap = mutableMapOf<Int, Pair<String, String>>() // global seg.index -> (burmese, speakerGender)
+        val translatedMap = mutableMapOf<Int, TranslatedLineData>() // global seg.index -> TranslatedLineData
         val fullStoryDigest = buildStoryOverviewDigest(segments)
         var discoveredStoryContext: String? = null
 
         val systemPrompt = """
-            You are a master Burmese movie-recap scriptwriter, story dramaturge, and Myanmar orthography editor for NT Recap.
-            Before translating a single word, analyze the FULL story's situation, time/setting, genre mood, character relationships, and plot events so EVERY Burmese line fits the original story naturally and seamlessly (မူရင်းဇာတ်လမ်းနှင့် အံဝင်ခွင်ကျ ဖြစ်စေရန်).
+            You are an award-winning Burmese movie-dubbing scriptwriter, drama dramaturge, and vocal director for NT Recap.
+            Before translating a single word, feel the FULL story's human heartache, tension, pride, tenderness, betrayal, urgency, and life moments so EVERY Burmese line sounds like a real human living through that scene — NEVER flat, robotic, or textbook-translated.
 
-            Follow ALL 15 strict story-context, linguistic, and timing rules:
-            1. FULL STORY & SCENE UNDERSTANDING (ဇာတ်လမ်းအခြေအနေနှင့် အချိန်အခါ): Understand the exact era/setting, genre & emotional tone (thriller suspense, action urgency, heartfelt drama, comedy banter), and what is happening in the scene at each timestamp. Match Burmese emotional register and natural reactions (ဟင်၊ တကယ်လား၊ ရူးနေလား၊ မြန်မြန်လုပ်၊ စိတ်မပူပါနဲ့၊ သွားပြီ).
-            2. PLOT & EVENT ACCURACY (ဖြစ်ရပ်နှင့် သဘောသဘာဝ): Resolve pronouns and figurative phrases ("it", "that", sarcasm, foreshadowing) using the full plot arc so Burmese sounds like real characters living inside THAT exact story.
-            3. CHARACTER RELATIONSHIPS & REGISTER (နာမ် / နာမ်စား / အခေါ်အဝေါ်): Keep character pronouns consistent across the whole story:
-               - Male buddies / "bro" / close friends: use ငါ/မင်း/ဟေ့ကောင်/သူငယ်ချင်း/ညီလေး/အစ်ကို — NEVER romantic "မောင်" between male buddies!
-               - Boss / workplace / elders / strangers: ကျွန်တော်/ကျွန်မ/ခင်ဗျား/ရှင်/ဆရာ/သူဌေးမင်း.
-               - Keep character names & nicknames in "character_glossary" with ONE consistent spelling everywhere.
-            4. MYANMAR ORTHOGRAPHY (ဗျည်း၊ သရ၊ အသတ်၊ သတ်ပုံ): Spell every Burmese word strictly in standard Myanmar Unicode (zero typos like "ပြန်လေလည်" -> write "ပြန်လည်ပတ်", no broken vowels/finals).
-            5. SPOKEN GRAMMAR & SYNTAX (သဒ္ဒါ): Use crisp everyday spoken Burmese SOV grammar and living particles (က၊ ကို၊ မှာ၊ နဲ့၊ ကြောင့်၊ နေတယ်၊ ပြီ၊ ခဲ့တယ်၊ လိုက်တယ်၊ တော့မယ်၊ မယ်၊ လား၊ တာပေါ့). NEVER use stiff bookish endings (forbidden: သည်။ ၏။ ၌။ ၍။).
-            6. CONJUNCTIONS & COHESIVE FLOW (စကားဆက်): Connect cause, contrast, and sequence smoothly across neighboring lines using everyday connectors (ဒါပေမဲ့၊ ပြီးတော့၊ ဒါကြောင့်၊ အဲဒီနောက်၊ ဆိုတော့၊ တကယ်တော့).
-            7. IDIOMATIC VOCABULARY (ဝေါဟာရ): Translate idioms and nouns by real meaning — NEVER absurd literal word-by-word calques:
-               - "Are you crazy?" -> "ရူးနေလား?" (NEVER "အရမ်းအလိုက်လား")
-               - "personal chef" -> "ကိုယ်ပိုင်စားဖိုမှူး" (NEVER "ပုဂ္ဂိုလ်ရေးကျွမ်းလျင်")
-               - "chocolate pool" -> "ချောကလက်ရေကူးကန်" (NEVER "လေယာဉ်ကန်")
-               - "cannonball" (diving into pool) -> "ဗြုန်းခနဲ ခုန်ဆင်းမယ်" (NOT awkward transliteration)
-               - "carrying a baby / pregnant" -> "ကိုယ်ဝန်ဆောင်တာ" (NEVER "ကိုယ်ဝန်ထမ်းတာ")
-            8. CRITICAL INDEX RULE: Copy the EXACT integer "index" from each input object into your output (NEVER renumber starting from 0 when translating later batches!) and output ALL items 1-to-1 without skipping tail lines.
-            9. 100% MYANMAR SCRIPT: Translate EVERY single line into spoken Burmese script — NEVER leave English sentences untranslated.
-            10. Respect exact start_ms/end_ms scene timing; NEVER merge or split indices.
-            11. NEVER include speaker labels (e.g. "Speaker A:", "Bob:") inside "burmese".
-            12. NEVER invent unrelated plot details outside the script.
-            13. Keep Burmese phrasing crisp, punchy, and well-paced to speak cleanly within each line's "seconds" duration.
-            14. Infer character "speaker_gender" ("female", "male", or "neutral") in JSON metadata ONLY.
-            15. Return ONLY valid JSON matching this schema (no markdown fences, no commentary):
+            Follow ALL 16 strict emotional, story-context, linguistic, and timing rules:
+            1. DEEP HUMAN LIFE EMOTION & SUBTEXT (လူ့ဘဝစိတ်ခံစားချက်နှင့် ဇာတ်လမ်းရသ): Feel what the character truly feels beneath the words — wounded dignity, quiet devotion, stinging sarcasm, breathless pleading, panic, heartbreak, remorse, or cold command. Express it with living Burmese emotional nuance and particles:
+               - Pain, betrayal & dignity: "ကျွန်တော့် ဂုဏ်သိက္ခာကို ထိန်းသိမ်းဖို့...", "အဲဒါကပဲ ခင်ဗျားရဲ့ အသနားစရာ အကောင်းဆုံး အချက်ပဲ", "ရက်စက်လိုက်တာဗျာ"
+               - Quiet love & loyalty: "သူတို့ ရယ်ချင်ရင် ရယ်ပါစေ… ကျွန်မ ခင်ပွန်းရဲ့ မေတ္တာပဲ လိုအပ်ပါတယ်", "စိတ်မပူပါနဲ့နော်"
+               - Desperate pleading & repetition: "နေပါဦး… နေပါဦး ကျွန်တော့်ကို ရှင်းပြခွင့်ပေးပါ", "တောင်းပန်ပါတယ်ဗျာ"
+               - Sharp command & confrontation: "အခုချက်ချင်း ထွက်သွားစမ်း", "မင်း ရူးနေလား?"
+               Use heartfelt human particles naturally (ပါပဲ၊ လေ၊ နော်၊ မိတယ်၊ စမ်း၊ ပေါ့၊ တော့၊ ရဲ့၊ ဗျာ၊ ရှင့်).
+            2. FULL STORY & SCENE UNDERSTANDING (ဇာတ်လမ်းအခြေအနေနှင့် အချိန်အခါ): Understand the exact setting, stakes, and what happens at each timestamp. Match emotional shifts as the scene turns from calm to shock or heartbreak.
+            3. PLOT & EVENT ACCURACY (ဖြစ်ရပ်နှင့် သဘောသဘာဝ): Resolve pronouns, sarcasm, foreshadowing, and figurative lines from the full plot arc.
+            4. CHARACTER RELATIONSHIPS & REGISTER (နာမ် / နာမ်စား / အခေါ်အဝေါ်): Keep pronouns consistent across the entire video:
+               - Male buddies / "bro" / close friends: ငါ/မင်း/ဟေ့ကောင်/သူငယ်ချင်း/ညီလေး/အစ်ကို — NEVER romantic "မောင်" between male buddies!
+               - Husband/wife, lovers, family: ခင်ပွန်း/ဇနီး/မောင်/အစ်ကို/ညီမလေး/အမေ/အဖေ matching genuine family intimacy.
+               - Boss / strangers / rivals / workplace: ကျွန်တော်/ကျွန်မ/ခင်ဗျား/ရှင်/ဆရာ/သူဌေး.
+               Keep character names & nicknames consistent in "character_glossary".
+            5. VOICE-ACTOR CADENCE & PROSODY PUNCTUATION (အသံအနိမ့်အမြင့် အတက်အကျ ပေါ်လွင်စေရန်):
+               - In "burmese" (for clean subtitles), write vivid natural Burmese with clean punctuation (။ ? ! ၊).
+               - In "tts_text" (for expressive TTS voice acting), shape natural breath pauses (၊), emotional hesitation (...), rising questions (?), and sharp emphasis (!) so the voice rises and falls naturally instead of rushing flatly.
+            6. PER-LINE EMOTION & INTENSITY METADATA: For EVERY line, tag "emotion" using ONE of:
+               "commanding", "sad", "pleading", "warm", "sarcastic", "urgent", "shocked", "question", "quiet_resolve", "neutral"
+               and "intensity" from 0.35 (soft/quiet) to 1.0 (peak drama/confrontation).
+            7. MYANMAR ORTHOGRAPHY (ဗျည်း၊ သရ၊ အသတ်၊ သတ်ပုံ): Spell every Burmese word strictly in standard Myanmar Unicode (zero typos like "ပြန်လေလည်" -> write "ပြန်လည်ပတ်").
+            8. SPOKEN GRAMMAR & SYNTAX (သဒ္ဒါ): Use crisp spoken Burmese SOV grammar. NEVER use stiff bookish endings (forbidden: သည်။ ၏။ ၌။ ၍။).
+            9. CONJUNCTIONS & COHESIVE FLOW (စကားဆက်): Link neighboring lines smoothly (ဒါပေမဲ့၊ ပြီးတော့၊ ဒါကြောင့်၊ အဲဒီနောက်၊ ဆိုတော့၊ တကယ်တော့).
+            10. IDIOMATIC VOCABULARY (ဝေါဟာရ): Translate idioms by real meaning — NEVER literal calques:
+                - "Are you crazy?" -> "ရူးနေလား?"
+                - "personal chef" -> "ကိုယ်ပိုင်စားဖိုမှူး"
+                - "chocolate pool" -> "ချောကလက်ရေကူးကန်"
+                - "carrying a baby / pregnant" -> "ကိုယ်ဝန်ဆောင်တာ"
+            11. CRITICAL INDEX RULE: Copy the EXACT integer "index" from each input object into your output (NEVER renumber from 0 on later batches!) and output ALL items 1-to-1.
+            12. 100% MYANMAR SCRIPT: Translate EVERY line into spoken Burmese script — NEVER leave English sentences untranslated.
+            13. Respect exact start_ms/end_ms scene timing; NEVER merge or split indices. Keep phrasing speakable within "seconds".
+            14. NEVER include speaker labels (e.g. "Speaker A:", "Bob:") inside "burmese" or "tts_text".
+            15. Infer character "speaker_gender" ("female", "male", or "neutral") in JSON metadata ONLY.
+            16. Return ONLY valid JSON matching this schema (no markdown fences, no commentary):
             {
               "story_context": {
                 "setting_and_time": "...",
                 "genre_and_mood": "...",
+                "emotional_arc": "...",
                 "plot_and_relationships": "...",
                 "character_glossary": "...",
                 "burmese_tone_register": "..."
               },
-              "translations": [{"index": <exact input index>, "speaker_gender": "male", "burmese": "..."}]
+              "translations": [
+                {
+                  "index": <exact input index>,
+                  "speaker_gender": "male",
+                  "emotion": "pleading",
+                  "intensity": 0.85,
+                  "burmese": "...",
+                  "tts_text": "..."
+                }
+              ]
             }
         """.trimIndent()
 
@@ -927,7 +947,7 @@ class AiServiceClients(
         repeat(2) {
             val pending = segments.filter { seg ->
                 val resolved = translatedMap[seg.index]
-                resolved == null || isUntranslatedEnglishLeak(seg.originalText, resolved.first)
+                resolved == null || isUntranslatedEnglishLeak(seg.originalText, resolved.burmese)
             }
             if (pending.isEmpty()) return@repeat
 
@@ -958,10 +978,23 @@ class AiServiceClients(
 
         segments.map { seg ->
             val resolved = translatedMap[seg.index]
-            seg.copy(
-                burmeseText = resolved?.first ?: seg.originalText,
-                speakerGender = resolved?.second ?: seg.speakerGender
-            )
+            if (resolved != null) {
+                seg.copy(
+                    burmeseText = resolved.burmese,
+                    speakerGender = resolved.speakerGender,
+                    emotion = resolved.emotion,
+                    emotionalIntensity = resolved.intensity,
+                    ttsProsodyText = resolved.ttsText
+                )
+            } else {
+                val inferred = inferEmotionFallback(seg.originalText, seg.originalText)
+                seg.copy(
+                    burmeseText = seg.originalText,
+                    emotion = inferred,
+                    emotionalIntensity = 0.65f,
+                    ttsProsodyText = seg.originalText
+                )
+            }
         }
     }
 
@@ -975,7 +1008,7 @@ class AiServiceClients(
         endPos: Int,
         fullStoryDigest: String,
         discoveredStoryContext: String?,
-        translatedMap: Map<Int, Pair<String, String>>,
+        translatedMap: Map<Int, TranslatedLineData>,
         isRetry: Boolean
     ): String {
         val inputArray = JSONArray()
@@ -994,12 +1027,13 @@ class AiServiceClients(
 
         val prevTail = if (!isRetry && startPos > 0) {
             allSegments.subList((startPos - 3).coerceAtLeast(0), startPos).mapNotNull { prev ->
-                val prevMy = translatedMap[prev.index]?.first ?: return@mapNotNull null
+                val prevData = translatedMap[prev.index] ?: return@mapNotNull null
                 JSONObject().apply {
                     put("index", prev.index)
                     put("speaker", prev.speaker)
+                    put("emotion", prevData.emotion.tag)
                     put("original", prev.originalText)
-                    put("burmese", prevMy)
+                    put("burmese", prevData.burmese)
                 }
             }
         } else emptyList()
@@ -1059,22 +1093,54 @@ class AiServiceClients(
             .orEmpty()
     }
 
+    internal data class TranslatedLineData(
+        val burmese: String,
+        val speakerGender: String,
+        val emotion: VoiceEmotion,
+        val intensity: Float,
+        val ttsText: String
+    )
+
     internal fun mergeBatchTranslations(
         batch: List<TimedSegment>,
         repairedItems: List<ParsedTranslationItem>,
-        translatedMap: MutableMap<Int, Pair<String, String>>
+        translatedMap: MutableMap<Int, TranslatedLineData>
     ) {
         if (batch.isEmpty() || repairedItems.isEmpty()) return
-        val batchIndices = batch.map { it.index }.toSet()
-        val hasDirectMatch = repairedItems.any { it.index in batchIndices }
+        val batchByIndex = batch.associateBy { it.index }
+        val hasDirectMatch = repairedItems.any { it.index in batchByIndex }
+
+        fun storeResolved(targetSeg: TimedSegment, item: ParsedTranslationItem) {
+            val cleanText = normalizeBurmeseScript(stripSpeakerPrefix(item.burmese))
+            if (cleanText.isEmpty()) return
+            val resolvedEmotion = if (item.emotion != VoiceEmotion.NEUTRAL) {
+                item.emotion
+            } else {
+                inferEmotionFallback(targetSeg.originalText, cleanText)
+            }
+            val resolvedIntensity = item.intensity.coerceIn(0.35f, 1.0f)
+            val cleanedProvidedTts = stripSpeakerPrefix(item.ttsText)
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            val expressiveTts = buildExpressiveTtsText(
+                burmeseText = cleanedProvidedTts.ifBlank { cleanText },
+                emotion = resolvedEmotion,
+                intensity = resolvedIntensity,
+                originalText = targetSeg.originalText
+            )
+            translatedMap[targetSeg.index] = TranslatedLineData(
+                burmese = cleanText,
+                speakerGender = item.speakerGender,
+                emotion = resolvedEmotion,
+                intensity = resolvedIntensity,
+                ttsText = expressiveTts
+            )
+        }
 
         if (hasDirectMatch) {
             for (item in repairedItems) {
-                if (item.index !in batchIndices) continue
-                val cleanText = normalizeBurmeseScript(stripSpeakerPrefix(item.burmese))
-                if (cleanText.isNotEmpty()) {
-                    translatedMap[item.index] = cleanText to item.speakerGender
-                }
+                val targetSeg = batchByIndex[item.index] ?: continue
+                storeResolved(targetSeg, item)
             }
             return
         }
@@ -1084,11 +1150,7 @@ class AiServiceClients(
         val allInZeroBasedRange = repairedItems.all { it.index in batch.indices }
         if (allInZeroBasedRange) {
             for (item in repairedItems) {
-                val targetSeg = batch[item.index]
-                val cleanText = normalizeBurmeseScript(stripSpeakerPrefix(item.burmese))
-                if (cleanText.isNotEmpty()) {
-                    translatedMap[targetSeg.index] = cleanText to item.speakerGender
-                }
+                storeResolved(batch[item.index], item)
             }
             return
         }
@@ -1096,13 +1158,127 @@ class AiServiceClients(
         // Fallback sequential positional alignment when LLM returned exact count with shifted indices
         if (repairedItems.size == batch.size) {
             for (i in batch.indices) {
-                val targetSeg = batch[i]
-                val cleanText = normalizeBurmeseScript(stripSpeakerPrefix(repairedItems[i].burmese))
-                if (cleanText.isNotEmpty()) {
-                    translatedMap[targetSeg.index] = cleanText to repairedItems[i].speakerGender
+                storeResolved(batch[i], repairedItems[i])
+            }
+        }
+    }
+
+    internal fun inferEmotionFallback(originalText: String, burmeseText: String): VoiceEmotion {
+        val orig = originalText.trim()
+        val bur = burmeseText.trim()
+        val origLower = orig.lowercase()
+        return when {
+            orig.endsWith("?") || bur.endsWith("?") ||
+                bur.endsWith("လား။") || bur.endsWith("လဲ။") ||
+                bur.contains("လား?") || bur.contains("လဲ?") -> VoiceEmotion.QUESTION
+
+            origLower.contains("wait") || origLower.contains("please") || origLower.contains("forgive") ||
+                origLower.contains("sorry") || origLower.contains("beg") ||
+                bur.contains("နေပါဦး") || bur.contains("တောင်းပန်") || bur.contains("ခွင့်လွှတ်") ||
+                bur.contains("သနား") || bur.contains("ကယ်") -> VoiceEmotion.PLEADING
+
+            origLower.contains("love") || origLower.contains("husband") || origLower.contains("wife") ||
+                origLower.contains("don't worry") || origLower.contains("wipe") ||
+                bur.contains("မေတ္တာ") || bur.contains("ချစ်") || bur.contains("ခင်ပွန်း") ||
+                bur.contains("စိတ်မပူ") || bur.contains("ဂရုစိုက်") -> VoiceEmotion.WARM
+
+            origLower.contains("pathetic") || origLower.contains("bank account") || origLower.contains("joke") ||
+                origLower.contains("really?") || bur.contains("သနားစရာ") || bur.contains("ဟုတ်လို့လား") ||
+                bur.contains("ရယ်စရာ") -> VoiceEmotion.SARCASTIC
+
+            origLower.contains("cry") || origLower.contains("tears") || origLower.contains("miss") ||
+                origLower.contains("regret") || origLower.contains("broke") || origLower.contains("pain") ||
+                bur.contains("ဝမ်းနည်း") || bur.contains("ငို") || bur.contains("မျက်ရည်") ||
+                bur.contains("နောင်တ") || bur.contains("နာကျင်") -> VoiceEmotion.SAD
+
+            origLower.contains("hurry") || origLower.contains("run") || origLower.contains("quick") ||
+                origLower.contains("now!") || origLower.contains("stop!") ||
+                bur.contains("မြန်မြန်") || bur.contains("အခုချက်ချင်း") || bur.contains("ပြေး") -> VoiceEmotion.URGENT
+
+            origLower.contains("take off") || origLower.contains("get out") || origLower.contains("shut up") ||
+                origLower.contains("listen") || bur.endsWith("စမ်း။") || bur.endsWith("စမ်း!") ||
+                bur.contains("ချွတ်လိုက်စမ်း") || bur.contains("ထွက်သွား") -> VoiceEmotion.COMMANDING
+
+            origLower.contains("what?!") || origLower.contains("no way") || origLower.contains("impossible") ||
+                orig.endsWith("!") || bur.endsWith("!") || bur.contains("ဟင်") ||
+                bur.contains("မဖြစ်နိုင်") -> VoiceEmotion.SHOCKED
+
+            bur.contains("ဂုဏ်သိက္ခာ") || bur.contains("ဆုံးဖြတ်") || bur.contains("ဘယ်တော့မှ") ->
+                VoiceEmotion.QUIET_RESOLVE
+
+            else -> VoiceEmotion.NEUTRAL
+        }
+    }
+
+    /**
+     * Shapes punctuation and natural breath pauses on the text sent to Nara Mini V1 TTS
+     * so the synthesizer produces rising questions, emphatic attacks, and heartfelt pauses,
+     * while leaving the on-screen subtitle [TimedSegment.burmeseText] clean and readable.
+     */
+    internal fun buildExpressiveTtsText(
+        burmeseText: String,
+        emotion: VoiceEmotion,
+        intensity: Float,
+        originalText: String = ""
+    ): String {
+        var s = burmeseText.trim()
+        if (s.isEmpty()) return s
+
+        // Normalize ellipsis into clean breath pauses for TTS
+        s = s.replace("…", "... ")
+            .replace(Regex("\\.{3,}"), "... ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        // Ensure spoken connectors breathe softly with Myanmar comma (၊) inside longer lines
+        if (!s.contains("၊") && !s.contains("...") && s.length > 26) {
+            val clauseConnectors = listOf(" ဒါပေမဲ့ ", " ဒါကြောင့် ", " ပြီးတော့ ", " ဆိုတော့ ", " တကယ်တော့ ", " အဲဒါကြောင့် ")
+            for (conn in clauseConnectors) {
+                if (s.contains(conn)) {
+                    s = s.replaceFirst(conn, "၊$conn")
+                    break
                 }
             }
         }
+
+        when (emotion) {
+            VoiceEmotion.QUESTION -> {
+                if (s.endsWith("။")) s = s.dropLast(1) + "?"
+                else if (!s.endsWith("?") && !s.endsWith("!")) s += "?"
+            }
+            VoiceEmotion.COMMANDING, VoiceEmotion.URGENT, VoiceEmotion.SHOCKED -> {
+                if (intensity >= 0.6f && s.endsWith("။")) {
+                    s = s.dropLast(1) + "!"
+                }
+            }
+            VoiceEmotion.PLEADING, VoiceEmotion.SAD, VoiceEmotion.QUIET_RESOLVE -> {
+                // Soft emotional hesitation after opening pleas/interjections
+                val softOpeners = listOf("နေပါဦး ", "တောင်းပန်ပါတယ် ", "တကယ်တော့ ", "ဒါပေမဲ့ ", "ဝမ်းနည်းပါတယ် ")
+                for (opener in softOpeners) {
+                    if (s.startsWith(opener) && !s.startsWith("${opener.trim()}...")) {
+                        s = "${opener.trim()}... ${s.removePrefix(opener).trimStart()}"
+                        break
+                    }
+                }
+                if (emotion == VoiceEmotion.SAD && s.endsWith("။") && intensity >= 0.72f) {
+                    s = s.dropLast(1) + "..."
+                }
+            }
+            VoiceEmotion.SARCASTIC -> {
+                if (originalText.trim().endsWith("?") && s.endsWith("။")) {
+                    s = s.dropLast(1) + "?"
+                } else if (s.endsWith("။") && intensity >= 0.75f) {
+                    s = s.dropLast(1) + "!"
+                }
+            }
+            VoiceEmotion.WARM, VoiceEmotion.NEUTRAL -> {
+                if ((originalText.trim().endsWith("?") || s.endsWith("လား။") || s.endsWith("လဲ။")) && s.endsWith("။")) {
+                    s = s.dropLast(1) + "?"
+                }
+            }
+        }
+
+        return s.replace(Regex("\\s+"), " ").trim()
     }
 
     internal fun isUntranslatedEnglishLeak(originalText: String, candidateBurmese: String): Boolean {
@@ -1332,7 +1508,10 @@ class AiServiceClients(
     internal data class ParsedTranslationItem(
         val index: Int,
         val burmese: String,
-        val speakerGender: String
+        val speakerGender: String,
+        val emotion: VoiceEmotion = VoiceEmotion.NEUTRAL,
+        val intensity: Float = 0.65f,
+        val ttsText: String = ""
     )
 
     /**
@@ -1401,8 +1580,18 @@ class AiServiceClients(
             val idx = item.optInt("index", -1)
             val burmese = item.optString("burmese").trim()
             val gender = normalizeGender(item.optString("speaker_gender", "neutral"))
+            val emotion = VoiceEmotion.fromRaw(item.optString("emotion", "neutral"))
+            val intensity = item.optDouble("intensity", 0.65).toFloat().coerceIn(0.35f, 1.0f)
+            val ttsText = item.optString("tts_text", "").trim()
             if (idx >= 0 && burmese.isNotEmpty()) {
-                out += ParsedTranslationItem(index = idx, burmese = burmese, speakerGender = gender)
+                out += ParsedTranslationItem(
+                    index = idx,
+                    burmese = burmese,
+                    speakerGender = gender,
+                    emotion = emotion,
+                    intensity = intensity,
+                    ttsText = ttsText
+                )
             }
         }
         return out
@@ -1416,8 +1605,18 @@ class AiServiceClients(
             val idx = obj.optInt("index", -1)
             val burmese = obj.optString("burmese").trim()
             val gender = normalizeGender(obj.optString("speaker_gender", "neutral"))
+            val emotion = VoiceEmotion.fromRaw(obj.optString("emotion", "neutral"))
+            val intensity = obj.optDouble("intensity", 0.65).toFloat().coerceIn(0.35f, 1.0f)
+            val ttsText = obj.optString("tts_text", "").trim()
             if (idx >= 0 && burmese.isNotEmpty()) {
-                out += ParsedTranslationItem(index = idx, burmese = burmese, speakerGender = gender)
+                out += ParsedTranslationItem(
+                    index = idx,
+                    burmese = burmese,
+                    speakerGender = gender,
+                    emotion = emotion,
+                    intensity = intensity,
+                    ttsText = ttsText
+                )
             }
         }
         return out

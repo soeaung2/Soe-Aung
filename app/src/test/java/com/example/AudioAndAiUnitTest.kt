@@ -305,4 +305,105 @@ class AudioAndAiUnitTest {
         assertTrue("Blur height must generously span caption zone (${blur.heightFraction})", blur.heightFraction >= 0.14f)
         assertTrue("Blur width must span subtitle width (${blur.widthFraction})", blur.widthFraction >= 0.88f)
     }
+
+    @Test
+    fun `shapeExpressiveProsody creates natural pitch rise and fall contour across sentence without changing duration`() {
+        val sampleRate = 24000
+        val inputFreqHz = 180.0
+        val input = ShortArray(sampleRate * 2) { i ->
+            (kotlin.math.sin(2.0 * kotlin.math.PI * inputFreqHz * i / sampleRate) * 6500.0).toInt().toShort()
+        }
+
+        fun measureHz(arr: ShortArray, fromIdx: Int, toIdx: Int): Double {
+            var crossings = 0
+            for (i in fromIdx until toIdx - 1) {
+                if (arr[i] <= 0 && arr[i + 1] > 0) crossings++
+            }
+            val sec = (toIdx - fromIdx).toDouble() / sampleRate.toDouble()
+            return crossings / sec
+        }
+
+        val targetSamples = (sampleRate * 1.8).toInt()
+        val questionOut = AudioPipeline.shapeExpressiveProsody(
+            samples = input,
+            targetSamples = targetSamples,
+            sampleRate = sampleRate,
+            emotion = com.example.data.VoiceEmotion.QUESTION,
+            intensity = 0.9f
+        )
+        assertEquals(targetSamples, questionOut.size)
+        val qStartHz = measureHz(questionOut, (targetSamples * 0.12).toInt(), (targetSamples * 0.35).toInt())
+        val qTailHz = measureHz(questionOut, (targetSamples * 0.72).toInt(), (targetSamples * 0.94).toInt())
+        assertTrue("Question inflection must rise cleanly at sentence tail ($qStartHz Hz -> $qTailHz Hz)", qTailHz > qStartHz + 6.0)
+
+        val sadOut = AudioPipeline.shapeExpressiveProsody(
+            samples = input,
+            targetSamples = targetSamples,
+            sampleRate = sampleRate,
+            emotion = com.example.data.VoiceEmotion.SAD,
+            intensity = 0.9f
+        )
+        assertEquals(targetSamples, sadOut.size)
+        val sStartHz = measureHz(sadOut, (targetSamples * 0.12).toInt(), (targetSamples * 0.35).toInt())
+        val sTailHz = measureHz(sadOut, (targetSamples * 0.72).toInt(), (targetSamples * 0.94).toInt())
+        assertTrue("Sad inflection must gently fall at sentence tail ($sStartHz Hz -> $sTailHz Hz)", sTailHz < sStartHz - 4.0)
+    }
+
+    @Test
+    fun `buildSequentialVoiceoverWav varies pace, loudness contrast, and pauses by emotion cleanly`() {
+        val sampleRate = 24000
+        val urgentSrc = ShortArray(sampleRate * 2) { i ->
+            (kotlin.math.sin(2.0 * kotlin.math.PI * 190.0 * i / sampleRate) * 3000.0).toInt().toShort()
+        }
+        val sadSrc = ShortArray(sampleRate * 2) { i ->
+            (kotlin.math.sin(2.0 * kotlin.math.PI * 190.0 * i / sampleRate) * 3000.0).toInt().toShort()
+        }
+
+        val outWav = File(tempFolder.root, "emotional_contrast.wav")
+        val res = AudioPipeline.buildSequentialVoiceoverWav(
+            totalDurationMs = 10_000L,
+            clips = listOf(
+                TimedPcmClip(
+                    startMs = 200L,
+                    endMs = 2200L,
+                    pcmSamples = urgentSrc,
+                    emotion = com.example.data.VoiceEmotion.URGENT,
+                    emotionalIntensity = 0.95f
+                ),
+                TimedPcmClip(
+                    startMs = 2300L,
+                    endMs = 4300L,
+                    pcmSamples = sadSrc,
+                    emotion = com.example.data.VoiceEmotion.SAD,
+                    emotionalIntensity = 0.90f,
+                    hasPauseEllipsis = true
+                )
+            ),
+            outputWavFile = outWav,
+            sampleRate = sampleRate,
+            minGapMs = 100L,
+            playbackSpeed = 1.0,
+            voiceTempo = 1.15
+        )
+
+        assertEquals(2, res.placedWindows.size)
+        val urgentWin = res.placedWindows[0]
+        val sadWin = res.placedWindows[1]
+        val urgentDur = urgentWin.actualEndMs - urgentWin.actualStartMs
+        val sadDur = sadWin.actualEndMs - sadWin.actualStartMs
+        assertTrue("Urgent line ($urgentDur ms) must speak noticeably faster than Sad line ($sadDur ms)", urgentDur < sadDur - 150L)
+        assertTrue("Emotional transition into Sad/ellipsis line gets generous breath pause (${sadWin.actualStartMs - urgentWin.actualEndMs}ms)", (sadWin.actualStartMs - urgentWin.actualEndMs) >= 165L)
+
+        val decoded = AudioPipeline.decodeAudioFileToPcm24kMono(outWav, sampleRate)
+        fun sliceRms(startMs: Long, endMs: Long): Double {
+            val s0 = ((startMs + 150L) * sampleRate / 1000L).toInt().coerceIn(0, decoded.lastIndex)
+            val s1 = ((endMs - 150L) * sampleRate / 1000L).toInt().coerceIn(s0 + 1, decoded.size)
+            var sum = 0.0
+            for (k in s0 until s1) sum += decoded[k].toDouble() * decoded[k].toDouble()
+            return kotlin.math.sqrt(sum / (s1 - s0).coerceAtLeast(1))
+        }
+        val urgentRms = sliceRms(urgentWin.actualStartMs, urgentWin.actualEndMs)
+        val sadRms = sliceRms(sadWin.actualStartMs, sadWin.actualEndMs)
+        assertTrue("Urgent line RMS ($urgentRms) must have stronger dynamic punch than tender Sad line ($sadRms)", urgentRms > sadRms + 1200.0)
+    }
 }

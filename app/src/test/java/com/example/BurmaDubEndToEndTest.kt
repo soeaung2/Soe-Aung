@@ -1109,4 +1109,72 @@ class BurmaDubEndToEndTest {
             clients.normalizeBurmeseScript("ပုဂ္ဂိုလ်ရေးကျွမ်းလျင် က ချောကလက် လေယာဉ်ကန် ထဲမှာ စက်ကို ပြန်လေလည်ပတ် စေတယ်။")
         )
     }
+
+    @Test
+    fun `translateToNaturalBurmese extracts emotion, intensity, and expressive ttsProsodyText while keeping clean subtitles`() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/models") { ex ->
+            val body = JSONObject().put("data", JSONArray().put(JSONObject().put("id", AiApiConfig.GROQ_PRIMARY_MODEL))).toString().toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/chat/completions") { ex ->
+            val payload = JSONObject()
+                .put(
+                    "story_context",
+                    JSONObject()
+                        .put("setting_and_time", "Family dining hall confrontation")
+                        .put("emotional_arc", "From humiliation to quiet devotion and pleading regret")
+                )
+                .put(
+                    "translations",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("index", 0)
+                                .put("speaker_gender", "male")
+                                .put("emotion", "pleading")
+                                .put("intensity", 0.9)
+                                .put("burmese", "နေပါဦး ကျွန်တော့်ကို ရှင်းပြခွင့်ပေးပါ။")
+                                .put("tts_text", "နေပါဦး... နေပါဦး ကျွန်တော့်ကို ရှင်းပြခွင့်ပေးပါ။")
+                        )
+                        .put(
+                            JSONObject()
+                                .put("index", 1)
+                                .put("speaker_gender", "female")
+                                .put("emotion", "neutral")
+                                .put("intensity", 0.75)
+                                .put("burmese", "ခင်ဗျား ဘာလို့ ဒီလောက် ရက်စက်တာလဲ။")
+                        )
+                ).toString()
+            val chatResp = JSONObject().put(
+                "choices",
+                JSONArray().put(JSONObject().put("message", JSONObject().put("role", "assistant").put("content", payload)))
+            ).toString().toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, chatResp.size.toLong())
+            ex.responseBody.use { it.write(chatResp) }
+        }
+        server.start()
+        try {
+            val clients = AiServiceClients(groqBaseUrl = "http://127.0.0.1:${server.address.port}")
+            val segments = listOf(
+                TimedSegment(0, 0L, 2600L, "Wait, please let me explain!"),
+                TimedSegment(1, 2800L, 5400L, "Why are you being so cruel?")
+            )
+            val result = clients.translateToNaturalBurmese(segments, "gsk_emotion_test")
+            assertEquals(com.example.data.VoiceEmotion.PLEADING, result[0].emotion)
+            assertEquals(0.9f, result[0].emotionalIntensity, 0.01f)
+            assertEquals("နေပါဦး ကျွန်တော့်ကို ရှင်းပြခွင့်ပေးပါ။", result[0].burmeseText)
+            assertTrue("TTS text should retain emotional pause ellipses", result[0].effectiveTtsText.contains("..."))
+
+            // Segment 1 marked neutral by mock should auto-infer QUESTION and convert trailing ။ to ? for TTS inflection
+            assertEquals(com.example.data.VoiceEmotion.QUESTION, result[1].emotion)
+            assertEquals("ခင်ဗျား ဘာလို့ ဒီလောက် ရက်စက်တာလဲ။", result[1].burmeseText)
+            assertTrue("Question TTS text should end with ? for rising intonation", result[1].effectiveTtsText.endsWith("?"))
+        } finally {
+            server.stop(0)
+        }
+    }
 }
