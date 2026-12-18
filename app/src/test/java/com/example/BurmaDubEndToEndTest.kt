@@ -1030,4 +1030,82 @@ class BurmaDubEndToEndTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun `translateToNaturalBurmese remaps 0-based batch indices and retries dropped tail lines without English leak`() = runBlocking {
+        var callIndex = 0
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/models") { ex ->
+            val body = JSONObject().put("data", JSONArray().put(JSONObject().put("id", AiApiConfig.GROQ_PRIMARY_MODEL))).toString().toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/chat/completions") { ex ->
+            callIndex++
+            val payload = when (callIndex) {
+                1 -> JSONObject().put(
+                    "translations",
+                    JSONArray()
+                        .put(JSONObject().put("index", 0).put("speaker_gender", "male").put("burmese", "မင်း ရူးနေလား။"))
+                        .put(JSONObject().put("index", 1).put("speaker_gender", "male").put("burmese", "ငါ မင်းကို စိတ်မပျက်စေရပါဘူး။"))
+                ).toString()
+                2 -> JSONObject().put(
+                    "translations",
+                    // Intentionally renumbered starting at 0 AND missing segment 3 (the tail)!
+                    JSONArray()
+                        .put(JSONObject().put("index", 0).put("speaker_gender", "male").put("burmese", "မင်းရဲ့ ရွက်လှေအသစ် ရောက်လာပြီ။"))
+                ).toString()
+                else -> JSONObject().put(
+                    "translations",
+                    // Recovery pass translates missing tail index 3
+                    JSONArray()
+                        .put(JSONObject().put("index", 3).put("speaker_gender", "male").put("burmese", "ဒီနေရာကို မင်း ပိုင်တာလား။"))
+                ).toString()
+            }
+            val chatResp = JSONObject().put(
+                "choices",
+                JSONArray().put(JSONObject().put("message", JSONObject().put("role", "assistant").put("content", payload)))
+            ).toString().toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, chatResp.size.toLong())
+            ex.responseBody.use { it.write(chatResp) }
+        }
+        server.start()
+        try {
+            val clients = AiServiceClients(groqBaseUrl = "http://127.0.0.1:${server.address.port}")
+            val segments = listOf(
+                TimedSegment(0, 0L, 1800L, "Are you crazy?"),
+                TimedSegment(1, 2000L, 4200L, "I won't let you down, sir."),
+                TimedSegment(2, 4400L, 6800L, "Your new yacht has arrived."),
+                TimedSegment(3, 7000L, 9500L, "Do you own this place?")
+            )
+            val result = clients.translateToNaturalBurmese(segments, "gsk_tail_test", batchSize = 2)
+            assertEquals("မင်း ရူးနေလား။", result[0].burmeseText)
+            assertEquals("ငါ မင်းကို စိတ်မပျက်စေရပါဘူး။", result[1].burmeseText)
+            assertEquals("မင်းရဲ့ ရွက်လှေအသစ် ရောက်လာပြီ။", result[2].burmeseText)
+            assertEquals("ဒီနေရာကို မင်း ပိုင်တာလား။", result[3].burmeseText)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `mergeFragmentedSegments joins mid-sentence shards and normalizeBurmeseScript fixes calque typos`() {
+        val clients = AiServiceClients()
+        val shards = listOf(
+            TimedSegment(0, 1000L, 1800L, "See you at", speaker = "Speaker A"),
+            TimedSegment(1, 1850L, 2700L, "the top, bro.", speaker = "Speaker A"),
+            TimedSegment(2, 3200L, 4800L, "What did you do?", speaker = "Speaker A")
+        )
+        val merged = clients.deduplicateAndStabilizeSegments(shards)
+        assertEquals(2, merged.size)
+        assertEquals("See you at the top, bro.", merged[0].originalText)
+        assertEquals("What did you do?", merged[1].originalText)
+
+        assertEquals(
+            "ကိုယ်ပိုင်စားဖိုမှူး က ချောကလက် ရေကူးကန် ထဲမှာ စက်ကို ပြန်လည်ပတ် စေတယ်။",
+            clients.normalizeBurmeseScript("ပုဂ္ဂိုလ်ရေးကျွမ်းလျင် က ချောကလက် လေယာဉ်ကန် ထဲမှာ စက်ကို ပြန်လေလည်ပတ် စေတယ်။")
+        )
+    }
 }

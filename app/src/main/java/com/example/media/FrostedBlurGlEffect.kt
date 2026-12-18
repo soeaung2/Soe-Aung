@@ -121,11 +121,11 @@ private class FrostedBlurShaderProgram(
                 // Multi-ring smoked dark frosted glass blur
                 vec4 acc = vec4(0.0);
                 float totalW = 0.0;
-                float stepPx = 5.5 + uFrostAlpha * 9.5;
+                float stepPx = 7.0 + uFrostAlpha * 12.0;
                 for (int x = -3; x <= 3; x++) {
                     for (int y = -3; y <= 3; y++) {
                         vec2 off = vec2(float(x), float(y)) * uTexelSize * stepPx;
-                        float w = 1.0 / (1.0 + float(x * x + y * y) * 0.25);
+                        float w = 1.0 / (1.0 + float(x * x + y * y) * 0.22);
                         acc += texture2D(uTexSampler, clamp(vTexCoord + off, 0.0, 1.0)) * w;
                         totalW += w;
                     }
@@ -133,9 +133,9 @@ private class FrostedBlurShaderProgram(
                 vec4 blurred = acc / totalW;
 
                 // Dark smoked translucent glass tint ("အနက်အကြည် မှုန်ဝါးဝါးလေး")
-                vec3 darkSmokedTint = vec3(0.04, 0.06, 0.09);
-                vec3 frostColor = mix(blurred.rgb, darkSmokedTint, 0.26 + uFrostAlpha * 0.36);
-                float edgeMask = 1.0 - smoothstep(-0.004, 0.006, sdf);
+                vec3 darkSmokedTint = vec3(0.03, 0.05, 0.08);
+                vec3 frostColor = mix(blurred.rgb, darkSmokedTint, 0.36 + uFrostAlpha * 0.42);
+                float edgeMask = 1.0 - smoothstep(-0.004, 0.008, sdf);
                 vec3 finalRgb = mix(orig.rgb, frostColor, edgeMask);
                 gl_FragColor = vec4(finalRgb, orig.a);
             }

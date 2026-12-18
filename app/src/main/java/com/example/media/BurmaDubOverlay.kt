@@ -86,15 +86,6 @@ class BurmaDubOverlay(
         val h = canvas.height.toFloat().coerceAtLeast(1f)
         val timeMs = presentationTimeUs / 1000L
 
-        if (blurConfig.enabled) {
-            val bw = w * blurConfig.widthFraction
-            val bh = h * blurConfig.heightFraction
-            val cx = w * 0.5f
-            val cy = (h * blurConfig.verticalPositionFraction).coerceIn(bh / 2f, h - bh / 2f)
-            val rect = RectF(cx - bw / 2f, cy - bh / 2f, cx + bw / 2f, cy + bh / 2f)
-            canvas.drawRoundRect(rect, 20f, 20f, darkFrostBorderPaint)
-        }
-
         circularLogoBitmap?.let { logo ->
             val diameter = (w * brandingConfig.logoSizeFraction).coerceIn(48f, w * 0.35f)
             val radius = diameter / 2f
@@ -117,11 +108,11 @@ class BurmaDubOverlay(
         }
 
         val activeSegment = segments.firstOrNull { timeMs in it.startMs..it.endMs }
-        val subtitleText = activeSegment?.burmeseText?.trim().orEmpty()
-        if (subtitleText.isNotEmpty()) {
+        val rawSubtitleText = activeSegment?.burmeseText?.trim().orEmpty()
+        if (rawSubtitleText.isNotEmpty()) {
             val scaleFactor = w / 360f
             val pxSize = (subtitleStyle.fontSizeSp * scaleFactor).coerceIn(20f, 84f)
-            val maxTextWidth = (w * 0.88f).toInt().coerceAtLeast(100)
+            val maxTextWidth = (w * 0.90f).toInt().coerceAtLeast(100)
 
             fillTextPaint.textSize = pxSize
             fillTextPaint.isFakeBoldText = subtitleStyle.isBold
@@ -132,9 +123,12 @@ class BurmaDubOverlay(
             strokeTextPaint.color = subtitleStyle.outlineColorArgb
             strokeTextPaint.strokeWidth = (subtitleStyle.outlineWidthPx * (scaleFactor * 0.55f)).coerceAtLeast(0f)
 
+            val subtitleText = balanceMyanmarSubtitleLines(rawSubtitleText, fillTextPaint, maxTextWidth.toFloat())
+
             val strokeLayout = StaticLayout.Builder
                 .obtain(subtitleText, 0, subtitleText.length, strokeTextPaint, maxTextWidth)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setBreakStrategy(Layout.BREAK_STRATEGY_BALANCED)
                 .setLineSpacing(3f, 1.06f)
                 .setIncludePad(false)
                 .build()
@@ -142,6 +136,7 @@ class BurmaDubOverlay(
             val fillLayout = StaticLayout.Builder
                 .obtain(subtitleText, 0, subtitleText.length, fillTextPaint, maxTextWidth)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setBreakStrategy(Layout.BREAK_STRATEGY_BALANCED)
                 .setLineSpacing(3f, 1.06f)
                 .setIncludePad(false)
                 .build()
@@ -159,6 +154,60 @@ class BurmaDubOverlay(
             fillLayout.draw(canvas)
             canvas.restore()
         }
+    }
+
+    internal fun balanceMyanmarSubtitleLines(text: String, paint: TextPaint, maxWidthPx: Float): String {
+        val clean = text.trim()
+        if (clean.isEmpty() || clean.contains('\n')) return clean
+        if (paint.measureText(clean) <= maxWidthPx) return clean
+
+        val probeLayout = StaticLayout.Builder
+            .obtain(clean, 0, clean.length, paint, maxWidthPx.toInt().coerceAtLeast(100))
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setBreakStrategy(Layout.BREAK_STRATEGY_BALANCED)
+            .setIncludePad(false)
+            .build()
+        if (probeLayout.lineCount < 2) return clean
+
+        // If the last line is a short orphan fragment (e.g. a lone particle like "တယ်" or "မောင်။"),
+        // insert an explicit balanced newline at the nearest space/comma to the midpoint.
+        val lastLineIdx = probeLayout.lineCount - 1
+        val lastLineWidth = probeLayout.getLineWidth(lastLineIdx)
+        val prevLineWidth = probeLayout.getLineWidth(lastLineIdx - 1)
+        val lastLineText = clean.substring(probeLayout.getLineStart(lastLineIdx), probeLayout.getLineEnd(lastLineIdx)).trim()
+        val isOrphanTail = lastLineWidth < prevLineWidth * 0.34f || lastLineText.length <= 6
+
+        if (isOrphanTail && probeLayout.lineCount == 2) {
+            val mid = clean.length / 2
+            var bestBreak = -1
+            var bestScore = Int.MAX_VALUE
+            for (i in 2 until clean.length - 2) {
+                val ch = clean[i]
+                if (ch == ' ' || ch == '၊') {
+                    val splitPos = if (ch == '၊') i + 1 else i
+                    val left = clean.substring(0, splitPos).trim()
+                    val right = clean.substring(splitPos).trim()
+                    if (left.isNotEmpty() && right.isNotEmpty() &&
+                        paint.measureText(left) <= maxWidthPx &&
+                        paint.measureText(right) <= maxWidthPx
+                    ) {
+                        val dist = kotlin.math.abs(splitPos - mid)
+                        if (dist < bestScore) {
+                            bestScore = dist
+                            bestBreak = splitPos
+                        }
+                    }
+                }
+            }
+            if (bestBreak > 0) {
+                val left = clean.substring(0, bestBreak).trim()
+                val right = clean.substring(bestBreak).trim()
+                if (left.isNotEmpty() && right.isNotEmpty()) {
+                    return "$left\n$right"
+                }
+            }
+        }
+        return clean
     }
 
     private fun loadCircularLogoBitmap(context: Context, uriStr: String?): Bitmap? {

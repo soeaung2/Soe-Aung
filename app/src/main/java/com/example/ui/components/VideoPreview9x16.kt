@@ -45,6 +45,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -293,7 +295,7 @@ fun VideoPreview9x16(
                             val boxH = maxHeight * blurMask.heightFraction
                             val centerYDp = (maxHeight * blurMask.verticalPositionFraction)
                                 .coerceIn(boxH / 2f, maxHeight - boxH / 2f)
-                            val frostAlpha = (0.36f + blurMask.frostIntensity * 0.36f).coerceIn(0.28f, 0.72f)
+                            val frostAlpha = (0.42f + blurMask.frostIntensity * 0.40f).coerceIn(0.32f, 0.80f)
 
                             Box(
                                 modifier = Modifier
@@ -309,23 +311,30 @@ fun VideoPreview9x16(
                                     .background(
                                         Brush.verticalGradient(
                                             colors = listOf(
-                                                Color(0xFF0A0E14).copy(alpha = frostAlpha),
-                                                Color(0xFF121822).copy(alpha = frostAlpha * 0.88f)
+                                                Color(0xFF080B10).copy(alpha = frostAlpha),
+                                                Color(0xFF101620).copy(alpha = frostAlpha * 0.90f)
                                             )
                                         )
                                     )
-                                    .border(
-                                        width = if (highlightBlurFrame) 1.5.dp else 0.7.dp,
-                                        color = if (highlightBlurFrame) SoftBlue else PureWhite.copy(alpha = 0.25f),
-                                        shape = RoundedCornerShape(10.dp)
+                                    .then(
+                                        if (highlightBlurFrame) {
+                                            Modifier.border(
+                                                width = 1.5.dp,
+                                                color = SoftBlue,
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                        } else Modifier
                                     )
                             )
                         }
 
-                        // 3. Compact Live Burmese Subtitle Preview
+                        // 3. Compact Live Burmese Subtitle Preview (centered accurately on verticalPositionFraction)
                         val sampleLine = "မင်္ဂလာပါ၊ နေ့စဉ်သုံး မြန်မာစကားနဲ့ အသံသွင်းကြည့်ရအောင်"
                         val scaledSp = (subtitleStyle.fontSizeSp * 0.44f).coerceIn(7.5f, 15f).sp
-                        val subCenterY = maxHeight * subtitleStyle.verticalPositionFraction
+                        var subtitleBoxHeightPx by remember { mutableIntStateOf(0) }
+                        val subOffsetYPx = ((heightPx * subtitleStyle.verticalPositionFraction) - subtitleBoxHeightPx / 2f)
+                            .roundToInt()
+                            .coerceIn(6, (heightPx - subtitleBoxHeightPx - 6f).roundToInt().coerceAtLeast(6))
                         val textStyleBase = TextStyle(
                             fontFamily = NotoSansMyanmarFamily,
                             fontWeight = if (subtitleStyle.isBold) FontWeight.Bold else FontWeight.Normal,
@@ -337,7 +346,8 @@ fun VideoPreview9x16(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .offset(y = (subCenterY - 18.dp).coerceIn(6.dp, maxHeight - 44.dp))
+                                .offset { IntOffset(0, subOffsetYPx) }
+                                .onSizeChanged { subtitleBoxHeightPx = it.height }
                                 .fillMaxWidth(0.90f),
                             contentAlignment = Alignment.Center
                         ) {

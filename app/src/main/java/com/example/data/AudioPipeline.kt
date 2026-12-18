@@ -600,7 +600,8 @@ object AudioPipeline {
         var extraOverflowScale = 1.0
         var anchorAtZero = false
         if (probeCursor > totalSamples && prepared.isNotEmpty()) {
-            gapSamples = ((75L * sampleRate) / 1000L).toInt()
+            val tightGapMs = if (prepared.size >= 18) 28L else 45L
+            gapSamples = ((tightGapMs * sampleRate) / 1000L).toInt()
             val totalClipSamplesAtSpeed = prepared.sumOf { (it.third.size / effectiveSpeechBaseScale).roundToInt() }.coerceAtLeast(1)
             val totalGaps = gapSamples * (prepared.size - 1)
             val firstDesiredMs = kotlin.math.round(prepared.first().second.startMs.toDouble() / safeSpeed).toLong()
@@ -613,15 +614,25 @@ object AudioPipeline {
             } else {
                 anchorAtZero = true
                 val fullAvailable = (totalSamples - totalGaps).coerceAtLeast(1)
-                extraOverflowScale = (totalClipSamplesAtSpeed.toDouble() / fullAvailable.toDouble()).coerceIn(1.0, MAX_NATURAL_SPEED)
+                extraOverflowScale = (totalClipSamplesAtSpeed.toDouble() / fullAvailable.toDouble()).coerceIn(1.0, 1.42)
             }
         }
 
         val combinedTimeScale = (effectiveSpeechBaseScale * extraOverflowScale).coerceAtLeast(1.0)
+        // Compute remaining projected duration per clip so trailing sentences (e.g. final 15s) are NEVER starved
+        val nominalScaledLengths = IntArray(prepared.size) { i ->
+            val pcm = prepared[i].third
+            if (pcm.isEmpty()) 0 else (pcm.size / combinedTimeScale).roundToInt().coerceAtLeast(1)
+        }
+        val suffixRemainingLen = IntArray(prepared.size + 1)
+        for (i in prepared.lastIndex downTo 0) {
+            suffixRemainingLen[i] = suffixRemainingLen[i + 1] + nominalScaledLengths[i]
+        }
+
         var cursorSample = 0
         val placedWindows = mutableListOf<PlacedClipWindow>()
         val duckRampSamples = ((sampleRate * 45) / 1000).coerceAtLeast(1)
-        val duckFloor = 0.38f
+        val duckFloor = 0.28f
 
         for (i in prepared.indices) {
             val (origIdx, clip, pcm) = prepared[i]
@@ -635,25 +646,43 @@ object AudioPipeline {
                 rawDesired
             }
 
+            // Guarantee enough timeline room stays free for ALL subsequent clips
+            val remainingClipsCount = prepared.size - 1 - i
+            val minTailSlotSamples = (sampleRate * 3) / 10 // reserve >=300ms minimum per remaining clip
+            val reservedAfterCurrent = remainingClipsCount * (gapSamples + minTailSlotSamples)
+            val latestAllowedStart = (totalSamples - minTailSlotSamples - reservedAfterCurrent).coerceAtLeast(cursorSample)
             val startSample = if (i == 0) {
-                desiredStart
+                minOf(desiredStart, latestAllowedStart)
             } else {
-                maxOf(desiredStart, cursorSample + gapSamples)
+                val seqStart = cursorSample + gapSamples
+                if (desiredStart > seqStart && desiredStart <= latestAllowedStart) desiredStart else seqStart.coerceAtMost(latestAllowedStart)
             }
             if (startSample >= totalSamples - 1) break
 
-            val scaledPcm = if (combinedTimeScale > 1.03) {
-                val targetLen = (pcm.size / combinedTimeScale).roundToInt().coerceAtLeast(1)
-                timeScalePreservePitch(pcm, targetLen, sampleRate)
+            val remainingAudioSamples = (totalSamples - startSample - (remainingClipsCount * gapSamples)).coerceAtLeast(1)
+            val remainingNominal = suffixRemainingLen[i].coerceAtLeast(1)
+            val adaptiveTargetLen = if (remainingNominal > remainingAudioSamples) {
+                // Proportionally compress current clip so every trailing line fits up to the video end
+                ((nominalScaledLengths[i].toDouble() / remainingNominal.toDouble()) * remainingAudioSamples.toDouble())
+                    .roundToInt()
+                    .coerceAtLeast(minOf(minTailSlotSamples, remainingAudioSamples))
+            } else {
+                nominalScaledLengths[i]
+            }
+
+            val scaledPcm = if (adaptiveTargetLen < pcm.size) {
+                timeScalePreservePitch(pcm, adaptiveTargetLen, sampleRate)
             } else {
                 pcm
             }
 
+            val maxAllowedHere = (totalSamples - startSample - reservedAfterCurrent).coerceAtLeast(1)
             val remainingSamples = (totalSamples - startSample).coerceAtLeast(1)
-            val finalPcm = if (scaledPcm.size <= remainingSamples) {
+            val capHere = if (remainingClipsCount > 0) minOf(remainingSamples, maxOf(adaptiveTargetLen, maxAllowedHere)) else remainingSamples
+            val finalPcm = if (scaledPcm.size <= capHere) {
                 scaledPcm
             } else {
-                val clamped = scaledPcm.copyOf(remainingSamples)
+                val clamped = scaledPcm.copyOf(capHere)
                 val fadeLen = minOf((sampleRate * 25) / 1000, clamped.size / 4)
                 for (k in 0 until fadeLen) {
                     val idx = clamped.lastIndex - k
@@ -697,10 +726,11 @@ object AudioPipeline {
             )
         }
 
-        val hasBg = backgroundAudioPcm != null && backgroundAudioPcm.isNotEmpty() && backgroundGain > 0f
+        val bgBuf = backgroundAudioPcm
+        val hasBg = bgBuf != null && bgBuf.isNotEmpty() && backgroundGain > 0f
         val finalPcm = ShortArray(totalSamples) { idx ->
-            val bgSample = if (hasBg && idx < backgroundAudioPcm!!.size) {
-                backgroundAudioPcm[idx].toFloat() * backgroundGain * bgEnvelope[idx]
+            val bgSample = if (bgBuf != null && hasBg && idx < bgBuf.size) {
+                bgBuf[idx].toFloat() * backgroundGain * bgEnvelope[idx]
             } else 0f
             val mixed = bgSample + voiceBuffer[idx]
             val absMixed = kotlin.math.abs(mixed)
@@ -779,14 +809,13 @@ object AudioPipeline {
             }
         }
 
-        val hasRight = right != null && right.size == n
+        val rArr = if (right != null && right.size == n) right else null
         var midSq = 0.0
         var sideSq = 0.0
         val mid = FloatArray(n)
         val side = FloatArray(n)
 
-        if (hasRight) {
-            val rArr = right!!
+        if (rArr != null) {
             for (i in 0 until n) {
                 val m = 0.5f * (left[i] + rArr[i])
                 val s = 0.5f * (left[i] - rArr[i])
@@ -805,10 +834,10 @@ object AudioPipeline {
 
         val midRms = kotlin.math.sqrt(midSq / n.toDouble())
         val sideRms = kotlin.math.sqrt(sideSq / n.toDouble())
-        val isTrueStereo = hasRight && sideRms >= midRms * 0.06 && sideRms > 35.0
+        val isTrueStereo = rArr != null && sideRms >= midRms * 0.14 && sideRms > 45.0
 
-        // Retain warm sub-bass / kick (<165Hz) from Mid so center-vocal removal keeps rich musical body
-        val rcTerm = 2.0 * kotlin.math.PI * 165.0
+        // Retain deep sub-bass / kick (<115Hz) from Mid while keeping male/female vocal fundamentals muted
+        val rcTerm = 2.0 * kotlin.math.PI * 115.0
         val lpAlpha = (rcTerm / (sampleRate.toDouble() + rcTerm)).toFloat()
         var lpState = 0f
 
@@ -818,12 +847,12 @@ object AudioPipeline {
             lpState += lpAlpha * (mid[i] - lpState)
             val speechFactor = speechActivity[i]
             val sampleVal = if (isTrueStereo) {
-                val vocalCanceled = side[i] * 1.18f + lpState * 0.48f
-                val fullMusic = mid[i] * 0.72f + side[i] * 0.90f
+                val vocalCanceled = side[i] * 0.78f + lpState * 0.40f
+                val fullMusic = mid[i] * 0.65f + side[i] * 0.85f
                 vocalCanceled * speechFactor + fullMusic * (1.0f - speechFactor)
             } else {
-                val vocalSuppressedMono = lpState * 0.52f + mid[i] * 0.06f
-                val fullMusicMono = mid[i] * 0.85f
+                val vocalSuppressedMono = lpState * 0.36f
+                val fullMusicMono = mid[i] * 0.78f
                 vocalSuppressedMono * speechFactor + fullMusicMono * (1.0f - speechFactor)
             }
             rawOut[i] = sampleVal
@@ -831,9 +860,9 @@ object AudioPipeline {
         }
 
         val outRms = kotlin.math.sqrt(outSq / n.toDouble())
-        val normGain = if (outRms > 30.0) (2600.0 / outRms).coerceIn(0.45, 1.45).toFloat() else 1.0f
+        val normGain = if (outRms > 30.0) (2400.0 / outRms).coerceIn(0.45, 1.15).toFloat() else 1.0f
         return ShortArray(n) { i ->
-            (rawOut[i] * normGain).roundToInt().coerceIn(-22_000, 22_000).toShort()
+            (rawOut[i] * normGain).roundToInt().coerceIn(-20_000, 20_000).toShort()
         }
     }
 

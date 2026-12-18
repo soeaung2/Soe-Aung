@@ -88,10 +88,10 @@ data class SubtitleStyleConfig(
 
 data class BlurMaskConfig(
     val enabled: Boolean = true,
-    val verticalPositionFraction: Float = 0.85f,
-    val widthFraction: Float = 0.86f,
-    val heightFraction: Float = 0.10f,
-    val frostIntensity: Float = 0.48f
+    val verticalPositionFraction: Float = 0.78f,
+    val widthFraction: Float = 0.90f,
+    val heightFraction: Float = 0.15f,
+    val frostIntensity: Float = 0.62f
 )
 
 data class BrandingConfig(

@@ -712,12 +712,12 @@ class AiServiceClients(
     internal fun deduplicateAndStabilizeSegments(input: List<TimedSegment>): List<TimedSegment> {
         if (input.isEmpty()) return emptyList()
         val sorted = input.sortedWith(compareBy({ it.startMs }, { it.index }))
-        val out = mutableListOf<TimedSegment>()
+        val deduped = mutableListOf<TimedSegment>()
         for (seg in sorted) {
             val textClean = seg.originalText.trim()
             if (textClean.isEmpty()) continue
             val norm = textClean.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), "")
-            val prev = out.lastOrNull()
+            val prev = deduped.lastOrNull()
             if (prev != null) {
                 val prevNorm = prev.originalText.trim().lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), "")
                 val overlapsTime = seg.startMs < prev.endMs
@@ -726,14 +726,53 @@ class AiServiceClients(
             }
             val safeStart = if (prev != null && seg.startMs < prev.endMs) prev.endMs + 20L else seg.startMs.coerceAtLeast(0L)
             val safeEnd = maxOf(seg.endMs, safeStart + 250L)
-            out += seg.copy(
-                index = out.size,
+            deduped += seg.copy(
+                index = deduped.size,
                 startMs = safeStart,
                 endMs = safeEnd,
                 originalText = textClean
             )
         }
-        return out
+        return mergeFragmentedSegments(deduped)
+    }
+
+    /**
+     * Merges tiny mid-sentence STT shards (e.g. "...now", "no, not me") into natural complete
+     * spoken clauses BEFORE translation so Burmese subtitles and TTS don't stutter or wrap orphans.
+     */
+    internal fun mergeFragmentedSegments(input: List<TimedSegment>): List<TimedSegment> {
+        if (input.size <= 1) return input.mapIndexed { idx, s -> s.copy(index = idx) }
+        val merged = mutableListOf<TimedSegment>()
+        for (seg in input) {
+            val prev = merged.lastOrNull()
+            if (prev != null && shouldMergeFragment(prev, seg)) {
+                val joinedText = "${prev.originalText.trim()} ${seg.originalText.trim()}".replace(Regex("\\s+"), " ").trim()
+                merged[merged.lastIndex] = prev.copy(
+                    endMs = maxOf(prev.endMs, seg.endMs),
+                    originalText = joinedText
+                )
+            } else {
+                merged += seg
+            }
+        }
+        return merged.mapIndexed { idx, seg -> seg.copy(index = idx) }
+    }
+
+    private fun shouldMergeFragment(prev: TimedSegment, next: TimedSegment): Boolean {
+        if (prev.speaker != next.speaker) return false
+        val prevText = prev.originalText.trim()
+        val nextText = next.originalText.trim()
+        if (prevText.isEmpty() || nextText.isEmpty()) return false
+        val prevEndsSentence = prevText.endsWith(".") || prevText.endsWith("?") || prevText.endsWith("!") || prevText.endsWith("။")
+        if (prevEndsSentence) return false
+
+        val gapMs = next.startMs - prev.endMs
+        if (gapMs > 380L) return false
+
+        val prevWords = prevText.split(Regex("\\s+")).count { it.isNotBlank() }
+        val nextWords = nextText.split(Regex("\\s+")).count { it.isNotBlank() }
+        val combinedDuration = next.endMs - prev.startMs
+        return (prevWords <= 4 || nextWords <= 3) && (prevWords + nextWords <= 14) && combinedDuration <= 5500L
     }
 
     private fun splitLongSegments(input: List<TimedSegment>): List<TimedSegment> {
@@ -749,7 +788,23 @@ class AiServiceClients(
                 var cursorMs = seg.startMs
                 var wordIdx = 0
                 while (wordIdx < words.size) {
-                    val endIdx = minOf(wordIdx + wordsPerChunk, words.size)
+                    val nominalEnd = minOf(wordIdx + wordsPerChunk, words.size)
+                    val endIdx = if (nominalEnd >= words.size) {
+                        words.size
+                    } else {
+                        // Prefer splitting at natural sentence/clause punctuation near nominalEnd
+                        val searchLow = (nominalEnd - 3).coerceAtLeast(wordIdx + 3)
+                        val searchHigh = (nominalEnd + 3).coerceAtMost(words.size - 2)
+                        var puncCut = -1
+                        for (k in searchLow..searchHigh) {
+                            val w = words[k - 1]
+                            if (w.endsWith(".") || w.endsWith("?") || w.endsWith("!") || w.endsWith(",") || w.endsWith(";")) {
+                                puncCut = k
+                                break
+                            }
+                        }
+                        if (puncCut > wordIdx) puncCut else nominalEnd
+                    }
                     val slice = words.subList(wordIdx, endIdx)
                     val sliceChars = slice.sumOf { it.length }
                     val frac = sliceChars.toDouble() / totalChars.toDouble()
@@ -777,7 +832,7 @@ class AiServiceClients(
     /**
      * PART 1 & 2: Translates timed spoken dialogue into natural everyday Burmese (နေ့စဉ်သုံး မြန်မာစကား)
      * using centralized Free Plan Groq models (`openai/gpt-oss-120b` -> fallback `openai/gpt-oss-20b`),
-     * enforcing all 10 movie dialogue rules, character gender inference, and Safe JSON Repair.
+     * enforcing story-context awareness, batch index integrity, and missing/English-leak retries.
      */
     suspend fun translateToNaturalBurmese(
         segments: List<TimedSegment>,
@@ -799,129 +854,105 @@ class AiServiceClients(
         }
 
         val effectiveBatchSize = batchSize.coerceIn(1, 30)
-        val translatedMap = mutableMapOf<Int, Pair<String, String>>() // index -> (burmese, speakerGender)
+        val translatedMap = mutableMapOf<Int, Pair<String, String>>() // global seg.index -> (burmese, speakerGender)
         val fullStoryDigest = buildStoryOverviewDigest(segments)
         var discoveredStoryContext: String? = null
+
+        val systemPrompt = """
+            You are a master Burmese movie-recap scriptwriter, story dramaturge, and Myanmar orthography editor for NT Recap.
+            Before translating a single word, analyze the FULL story's situation, time/setting, genre mood, character relationships, and plot events so EVERY Burmese line fits the original story naturally and seamlessly (မူရင်းဇာတ်လမ်းနှင့် အံဝင်ခွင်ကျ ဖြစ်စေရန်).
+
+            Follow ALL 15 strict story-context, linguistic, and timing rules:
+            1. FULL STORY & SCENE UNDERSTANDING (ဇာတ်လမ်းအခြေအနေနှင့် အချိန်အခါ): Understand the exact era/setting, genre & emotional tone (thriller suspense, action urgency, heartfelt drama, comedy banter), and what is happening in the scene at each timestamp. Match Burmese emotional register and natural reactions (ဟင်၊ တကယ်လား၊ ရူးနေလား၊ မြန်မြန်လုပ်၊ စိတ်မပူပါနဲ့၊ သွားပြီ).
+            2. PLOT & EVENT ACCURACY (ဖြစ်ရပ်နှင့် သဘောသဘာဝ): Resolve pronouns and figurative phrases ("it", "that", sarcasm, foreshadowing) using the full plot arc so Burmese sounds like real characters living inside THAT exact story.
+            3. CHARACTER RELATIONSHIPS & REGISTER (နာမ် / နာမ်စား / အခေါ်အဝေါ်): Keep character pronouns consistent across the whole story:
+               - Male buddies / "bro" / close friends: use ငါ/မင်း/ဟေ့ကောင်/သူငယ်ချင်း/ညီလေး/အစ်ကို — NEVER romantic "မောင်" between male buddies!
+               - Boss / workplace / elders / strangers: ကျွန်တော်/ကျွန်မ/ခင်ဗျား/ရှင်/ဆရာ/သူဌေးမင်း.
+               - Keep character names & nicknames in "character_glossary" with ONE consistent spelling everywhere.
+            4. MYANMAR ORTHOGRAPHY (ဗျည်း၊ သရ၊ အသတ်၊ သတ်ပုံ): Spell every Burmese word strictly in standard Myanmar Unicode (zero typos like "ပြန်လေလည်" -> write "ပြန်လည်ပတ်", no broken vowels/finals).
+            5. SPOKEN GRAMMAR & SYNTAX (သဒ္ဒါ): Use crisp everyday spoken Burmese SOV grammar and living particles (က၊ ကို၊ မှာ၊ နဲ့၊ ကြောင့်၊ နေတယ်၊ ပြီ၊ ခဲ့တယ်၊ လိုက်တယ်၊ တော့မယ်၊ မယ်၊ လား၊ တာပေါ့). NEVER use stiff bookish endings (forbidden: သည်။ ၏။ ၌။ ၍။).
+            6. CONJUNCTIONS & COHESIVE FLOW (စကားဆက်): Connect cause, contrast, and sequence smoothly across neighboring lines using everyday connectors (ဒါပေမဲ့၊ ပြီးတော့၊ ဒါကြောင့်၊ အဲဒီနောက်၊ ဆိုတော့၊ တကယ်တော့).
+            7. IDIOMATIC VOCABULARY (ဝေါဟာရ): Translate idioms and nouns by real meaning — NEVER absurd literal word-by-word calques:
+               - "Are you crazy?" -> "ရူးနေလား?" (NEVER "အရမ်းအလိုက်လား")
+               - "personal chef" -> "ကိုယ်ပိုင်စားဖိုမှူး" (NEVER "ပုဂ္ဂိုလ်ရေးကျွမ်းလျင်")
+               - "chocolate pool" -> "ချောကလက်ရေကူးကန်" (NEVER "လေယာဉ်ကန်")
+               - "cannonball" (diving into pool) -> "ဗြုန်းခနဲ ခုန်ဆင်းမယ်" (NOT awkward transliteration)
+               - "carrying a baby / pregnant" -> "ကိုယ်ဝန်ဆောင်တာ" (NEVER "ကိုယ်ဝန်ထမ်းတာ")
+            8. CRITICAL INDEX RULE: Copy the EXACT integer "index" from each input object into your output (NEVER renumber starting from 0 when translating later batches!) and output ALL items 1-to-1 without skipping tail lines.
+            9. 100% MYANMAR SCRIPT: Translate EVERY single line into spoken Burmese script — NEVER leave English sentences untranslated.
+            10. Respect exact start_ms/end_ms scene timing; NEVER merge or split indices.
+            11. NEVER include speaker labels (e.g. "Speaker A:", "Bob:") inside "burmese".
+            12. NEVER invent unrelated plot details outside the script.
+            13. Keep Burmese phrasing crisp, punchy, and well-paced to speak cleanly within each line's "seconds" duration.
+            14. Infer character "speaker_gender" ("female", "male", or "neutral") in JSON metadata ONLY.
+            15. Return ONLY valid JSON matching this schema (no markdown fences, no commentary):
+            {
+              "story_context": {
+                "setting_and_time": "...",
+                "genre_and_mood": "...",
+                "plot_and_relationships": "...",
+                "character_glossary": "...",
+                "burmese_tone_register": "..."
+              },
+              "translations": [{"index": <exact input index>, "speaker_gender": "male", "burmese": "..."}]
+            }
+        """.trimIndent()
 
         for (start in segments.indices step effectiveBatchSize) {
             val end = minOf(start + effectiveBatchSize, segments.size)
             val batch = segments.subList(start, end)
-            val inputArray = JSONArray()
-            for (seg in batch) {
-                inputArray.put(
-                    JSONObject().apply {
-                        put("index", seg.index)
-                        put("speaker", seg.speaker)
-                        put("start_ms", seg.startMs)
-                        put("end_ms", seg.endMs)
-                        put("seconds", String.format("%.2f", seg.durationMs / 1000.0))
-                        put("text", seg.originalText)
-                    }
-                )
-            }
-
-            val prevTail = if (start > 0) {
-                segments.subList((start - 3).coerceAtLeast(0), start).mapNotNull { prev ->
-                    val prevMy = translatedMap[prev.index]?.first ?: return@mapNotNull null
-                    JSONObject().apply {
-                        put("index", prev.index)
-                        put("speaker", prev.speaker)
-                        put("original", prev.originalText)
-                        put("burmese", prevMy)
-                    }
-                }
-            } else emptyList()
-
-            val upcomingTail = if (end < segments.size) {
-                segments.subList(end, minOf(end + 2, segments.size)).map { nxt ->
-                    JSONObject().apply {
-                        put("index", nxt.index)
-                        put("text", nxt.originalText)
-                    }
-                }
-            } else emptyList()
-
-            val systemPrompt = """
-                You are a master Burmese movie-recap scriptwriter, story dramaturge, and Myanmar orthography editor for NT Recap.
-                Before translating a single word, analyze the FULL story's situation, time/setting, genre mood, character relationships, and plot events so EVERY Burmese line fits the original story naturally and seamlessly (မူရင်းဇာတ်လမ်းနှင့် အံဝင်ခွင်ကျ ဖြစ်စေရန်).
-
-                Follow ALL 14 strict story-context, linguistic, and timing rules:
-                1. FULL STORY & SCENE UNDERSTANDING (ဇာတ်လမ်းအခြေအနေနှင့် အချိန်အခါ): Understand the exact era/setting (modern city, workplace, hospital, school, countryside, historical), genre & emotional tone (thriller suspense, action urgency, heartfelt romance/family drama, horror fear, comedy wit), and what is happening in the scene at each timestamp. Match the Burmese emotional register, rhythm, and interjections (ဟင်၊ တကယ်လား၊ မြန်မြန်လုပ်၊ စိတ်မပူပါနဲ့၊ သွားပြီ) to the real mood of the moment.
-                2. PLOT & EVENT ACCURACY (ဖြစ်ရပ်နှင့် သဘောသဘာဝ): Resolve ambiguous words ("it", "that", "he/she", "they", idioms, sarcasm, foreshadowing) using the full plot arc and neighboring lines so the Burmese sounds like real characters living inside THAT exact story, never disconnected line-by-line literal translation.
-                3. CHARACTER RELATIONSHIPS & REGISTER (နာမ် / နာမ်စား / အခေါ်အဝေါ်): Keep speaker relationships consistent across the whole story — intimate/casual friends or rivals (ငါ/မင်း/နင်/ဟေ့ကောင်), respectful workplace/elders/strangers (ကျွန်တော်/ကျွန်မ/ခင်ဗျား/ရှင်/ဆရာ/အစ်ကို/အစ်မ), or dramatic period terms where appropriate. Avoid awkward literal "မိတ်ဆွေတို့".
-                4. MYANMAR ORTHOGRAPHY (ဗျည်း၊ သရ၊ အသတ်၊ သတ်ပုံ): Spell every Burmese word strictly according to standard Myanmar Unicode orthography (correct consonants, vowels, medials, finals, aukmyit ့ and visarga း). Zero typos or broken Unicode sequences.
-                5. SPOKEN GRAMMAR & SYNTAX (သဒ္ဒါ): Use natural everyday spoken Burmese SOV grammar and living particles (က၊ ကို၊ မှာ၊ နဲ့၊ ကြောင့်၊ နေတယ်၊ ပြီ၊ ခဲ့တယ်၊ လိုက်တယ်၊ တော့မယ်၊ မယ်၊ လား၊ တာပေါ့). NEVER use stiff bookish/literary endings (forbidden: သည်။ ၏။ ၌။ ၍။).
-                6. CONJUNCTIONS & COHESIVE FLOW (စကားဆက်): Connect cause, contrast, and sequence smoothly across neighboring lines using everyday connectors (ဒါပေမဲ့၊ ပြီးတော့၊ ဒါကြောင့်၊ အဲဒီနောက်၊ ဆိုတော့၊ တကယ်တော့၊ လို့၊ ရင်၊ ပေမဲ့).
-                7. IDIOMATIC VOCABULARY (ဝေါဟာရ): Translate cultural idioms and figurative expressions by real meaning — NEVER word-for-word calques (e.g., "carrying a baby / pregnant" -> "ကိုယ်ဝန်ဆောင်တာ" / "ဗိုက်ကြီးတာ", NEVER "ကိုယ်ဝန်ထမ်းတာ").
-                8. Keep lines in EXACT original order and preserve every input "index" 1-to-1 without duplicating or repeating sentences across lines.
-                9. Respect exact start_ms/end_ms scene timing; NEVER merge or split indices.
-                10. NEVER include speaker labels (e.g. "Speaker A:", "Speaker 1:", "Bob:") inside the "burmese" field.
-                11. NEVER invent unrelated plot details, stage directions, or commentary outside the script's real events.
-                12. Keep Burmese phrasing crisp and energetic enough to be spoken comfortably within each line's "seconds" duration.
-                13. Infer character "speaker_gender" ("female", "male", or "neutral") in the JSON metadata ONLY.
-                14. Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
-                {
-                  "story_context": {
-                    "setting_and_time": "...",
-                    "genre_and_mood": "...",
-                    "plot_and_relationships": "...",
-                    "burmese_tone_register": "..."
-                  },
-                  "translations": [{"index": 0, "speaker_gender": "male", "burmese": "..."}]
-                }
-            """.trimIndent()
-
-            val userPrompt = buildString {
-                append("Translate batch indices ${batch.first().index}..${batch.last().index} into vivid, context-accurate everyday spoken Burmese that matches the original story's setting, mood, and events.\n")
-                if (segments.size > effectiveBatchSize && fullStoryDigest.isNotBlank() && start == 0) {
-                    append("\nFULL STORY OVERVIEW (for complete plot, climax, and tone context before translating Batch 1):\n")
-                    append(fullStoryDigest)
-                    append("\n")
-                }
-                if (!discoveredStoryContext.isNullOrBlank()) {
-                    append("\nESTABLISHED STORY CONTEXT (maintain consistency):\n")
-                    append(discoveredStoryContext)
-                    append("\n")
-                }
-                if (prevTail.isNotEmpty()) {
-                    append("\nRECENT PREVIOUS LINES ALREADY TRANSLATED (preserve pronouns, tone, and conjunction flow):\n")
-                    append(JSONArray(prevTail).toString())
-                    append("\n")
-                }
-                if (upcomingTail.isNotEmpty()) {
-                    append("\nUPCOMING NEXT LINES (for smooth transition & foreshadowing awareness — DO NOT include these indices in output):\n")
-                    append(JSONArray(upcomingTail).toString())
-                    append("\n")
-                }
-                append("\nLINES TO TRANSLATE NOW:\n")
-                append(inputArray.toString())
-            }
-
-            val respJson = executeGroqChatWithFallback(
-                apiKey = trimmedKey,
+            val respContent = requestBatchTranslation(
+                trimmedKey = trimmedKey,
                 candidateModels = candidateModels,
                 systemPrompt = systemPrompt,
-                userPrompt = userPrompt
+                batch = batch,
+                allSegments = segments,
+                startPos = start,
+                endPos = end,
+                fullStoryDigest = if (segments.size > effectiveBatchSize && start == 0) fullStoryDigest else "",
+                discoveredStoryContext = discoveredStoryContext,
+                translatedMap = translatedMap,
+                isRetry = false
             )
 
-            val content = respJson
-                .optJSONArray("choices")
-                ?.optJSONObject(0)
-                ?.optJSONObject("message")
-                ?.optString("content")
-                ?.trim()
-                .orEmpty()
-
             if (discoveredStoryContext.isNullOrBlank()) {
-                discoveredStoryContext = extractStoryContextSummary(content)
+                discoveredStoryContext = extractStoryContextSummary(respContent)
             }
 
-            val repairedItems = parseAndRepairTranslationJson(content)
-            for (item in repairedItems) {
-                val cleanText = normalizeBurmeseScript(stripSpeakerPrefix(item.burmese))
-                if (cleanText.isNotEmpty()) {
-                    translatedMap[item.index] = cleanText to item.speakerGender
-                }
+            val repairedItems = parseAndRepairTranslationJson(respContent)
+            mergeBatchTranslations(batch, repairedItems, translatedMap)
+        }
+
+        // Targeted recovery pass: catch any missing tail indices or untranslated English lines
+        repeat(2) {
+            val pending = segments.filter { seg ->
+                val resolved = translatedMap[seg.index]
+                resolved == null || isUntranslatedEnglishLeak(seg.originalText, resolved.first)
+            }
+            if (pending.isEmpty()) return@repeat
+
+            val retryBatchSize = 10
+            for (rStart in pending.indices step retryBatchSize) {
+                val rEnd = minOf(rStart + retryBatchSize, pending.size)
+                val retryBatch = pending.subList(rStart, rEnd)
+                val retryContent = runCatching {
+                    requestBatchTranslation(
+                        trimmedKey = trimmedKey,
+                        candidateModels = candidateModels,
+                        systemPrompt = systemPrompt,
+                        batch = retryBatch,
+                        allSegments = segments,
+                        startPos = 0,
+                        endPos = 0,
+                        fullStoryDigest = fullStoryDigest,
+                        discoveredStoryContext = discoveredStoryContext,
+                        translatedMap = translatedMap,
+                        isRetry = true
+                    )
+                }.getOrNull() ?: continue
+
+                val retryItems = runCatching { parseAndRepairTranslationJson(retryContent) }.getOrNull().orEmpty()
+                mergeBatchTranslations(retryBatch, retryItems, translatedMap)
             }
         }
 
@@ -932,6 +963,155 @@ class AiServiceClients(
                 speakerGender = resolved?.second ?: seg.speakerGender
             )
         }
+    }
+
+    private suspend fun requestBatchTranslation(
+        trimmedKey: String,
+        candidateModels: List<String>,
+        systemPrompt: String,
+        batch: List<TimedSegment>,
+        allSegments: List<TimedSegment>,
+        startPos: Int,
+        endPos: Int,
+        fullStoryDigest: String,
+        discoveredStoryContext: String?,
+        translatedMap: Map<Int, Pair<String, String>>,
+        isRetry: Boolean
+    ): String {
+        val inputArray = JSONArray()
+        for (seg in batch) {
+            inputArray.put(
+                JSONObject().apply {
+                    put("index", seg.index)
+                    put("speaker", seg.speaker)
+                    put("start_ms", seg.startMs)
+                    put("end_ms", seg.endMs)
+                    put("seconds", String.format("%.2f", seg.durationMs / 1000.0))
+                    put("text", seg.originalText)
+                }
+            )
+        }
+
+        val prevTail = if (!isRetry && startPos > 0) {
+            allSegments.subList((startPos - 3).coerceAtLeast(0), startPos).mapNotNull { prev ->
+                val prevMy = translatedMap[prev.index]?.first ?: return@mapNotNull null
+                JSONObject().apply {
+                    put("index", prev.index)
+                    put("speaker", prev.speaker)
+                    put("original", prev.originalText)
+                    put("burmese", prevMy)
+                }
+            }
+        } else emptyList()
+
+        val upcomingTail = if (!isRetry && endPos in 1 until allSegments.size) {
+            allSegments.subList(endPos, minOf(endPos + 2, allSegments.size)).map { nxt ->
+                JSONObject().apply {
+                    put("index", nxt.index)
+                    put("text", nxt.originalText)
+                }
+            }
+        } else emptyList()
+
+        val userPrompt = buildString {
+            if (isRetry) {
+                append("RECOVERY PASS: These specific indices were missing or left in English. Translate EVERY SINGLE ONE below into natural spoken Myanmar script and preserve their EXACT original \"index\" values (${batch.joinToString(",") { it.index.toString() }}).\n")
+            } else {
+                append("Translate batch indices ${batch.first().index}..${batch.last().index} into vivid, context-accurate everyday spoken Burmese that matches the original story's setting, mood, and events. Preserve each exact \"index\" integer (${batch.first().index}..${batch.last().index}).\n")
+            }
+            if (fullStoryDigest.isNotBlank()) {
+                append("\nFULL STORY OVERVIEW (for complete plot, climax, and tone context):\n")
+                append(fullStoryDigest)
+                append("\n")
+            }
+            if (!discoveredStoryContext.isNullOrBlank()) {
+                append("\nESTABLISHED STORY CONTEXT (maintain consistency):\n")
+                append(discoveredStoryContext)
+                append("\n")
+            }
+            if (prevTail.isNotEmpty()) {
+                append("\nRECENT PREVIOUS LINES ALREADY TRANSLATED (preserve pronouns, tone, and conjunction flow):\n")
+                append(JSONArray(prevTail).toString())
+                append("\n")
+            }
+            if (upcomingTail.isNotEmpty()) {
+                append("\nUPCOMING NEXT LINES (for smooth transition & foreshadowing awareness — DO NOT include these indices in output):\n")
+                append(JSONArray(upcomingTail).toString())
+                append("\n")
+            }
+            append("\nLINES TO TRANSLATE NOW:\n")
+            append(inputArray.toString())
+        }
+
+        val respJson = executeGroqChatWithFallback(
+            apiKey = trimmedKey,
+            candidateModels = candidateModels,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt
+        )
+
+        return respJson
+            .optJSONArray("choices")
+            ?.optJSONObject(0)
+            ?.optJSONObject("message")
+            ?.optString("content")
+            ?.trim()
+            .orEmpty()
+    }
+
+    internal fun mergeBatchTranslations(
+        batch: List<TimedSegment>,
+        repairedItems: List<ParsedTranslationItem>,
+        translatedMap: MutableMap<Int, Pair<String, String>>
+    ) {
+        if (batch.isEmpty() || repairedItems.isEmpty()) return
+        val batchIndices = batch.map { it.index }.toSet()
+        val hasDirectMatch = repairedItems.any { it.index in batchIndices }
+
+        if (hasDirectMatch) {
+            for (item in repairedItems) {
+                if (item.index !in batchIndices) continue
+                val cleanText = normalizeBurmeseScript(stripSpeakerPrefix(item.burmese))
+                if (cleanText.isNotEmpty()) {
+                    translatedMap[item.index] = cleanText to item.speakerGender
+                }
+            }
+            return
+        }
+
+        // LLM renumbered batch items relative to 0 (or 1-based) instead of global indices:
+        // remap safely onto batch[relIdx].index without ever clobbering earlier batches!
+        val allInZeroBasedRange = repairedItems.all { it.index in batch.indices }
+        if (allInZeroBasedRange) {
+            for (item in repairedItems) {
+                val targetSeg = batch[item.index]
+                val cleanText = normalizeBurmeseScript(stripSpeakerPrefix(item.burmese))
+                if (cleanText.isNotEmpty()) {
+                    translatedMap[targetSeg.index] = cleanText to item.speakerGender
+                }
+            }
+            return
+        }
+
+        // Fallback sequential positional alignment when LLM returned exact count with shifted indices
+        if (repairedItems.size == batch.size) {
+            for (i in batch.indices) {
+                val targetSeg = batch[i]
+                val cleanText = normalizeBurmeseScript(stripSpeakerPrefix(repairedItems[i].burmese))
+                if (cleanText.isNotEmpty()) {
+                    translatedMap[targetSeg.index] = cleanText to repairedItems[i].speakerGender
+                }
+            }
+        }
+    }
+
+    internal fun isUntranslatedEnglishLeak(originalText: String, candidateBurmese: String): Boolean {
+        val clean = candidateBurmese.trim()
+        if (clean.isEmpty()) return true
+        val hasMyanmarScript = clean.any { it in '\u1000'..'\u109F' }
+        if (hasMyanmarScript) return false
+        val asciiWords = Regex("[A-Za-z]{2,}").findAll(originalText).count()
+        return asciiWords >= 1
     }
 
     internal fun buildStoryOverviewDigest(segments: List<TimedSegment>, maxChars: Int = 2600): String {
@@ -968,6 +1148,9 @@ class AiServiceClients(
             .replace(Regex("[။]{2,}"), "။")
             .replace(Regex("[၊]{2,}"), "၊")
             .replace("ကိုယ်ဝန်ထမ်း", "ကိုယ်ဝန်ဆောင်")
+            .replace("ပြန်လေလည်ပတ်", "ပြန်လည်ပတ်")
+            .replace("ပုဂ္ဂိုလ်ရေးကျွမ်းလျင်", "ကိုယ်ပိုင်စားဖိုမှူး")
+            .replace("လေယာဉ်ကန်", "ရေကူးကန်")
             .trim()
         // Guard against accidental verbatim sentence doubling inside a single segment
         val sentences = s.split("။").map { it.trim() }.filter { it.isNotEmpty() }
@@ -1070,9 +1253,11 @@ class AiServiceClients(
         val caption = obj.optString("thumbnail_caption", "").trim()
             .ifBlank { buildFallbackCaption(segments) }
 
-        val rawTags = when (val tagsVal = obj.opt("tiktok_hashtags")) {
-            is JSONArray -> (0 until tagsVal.length()).mapNotNull { tagsVal.optString(it).trim().takeIf(String::isNotEmpty) }.joinToString(" ")
-            else -> obj.optString("tiktok_hashtags", "").trim()
+        val tagsVal = obj.opt("tiktok_hashtags")
+        val rawTags = if (tagsVal is JSONArray) {
+            (0 until tagsVal.length()).mapNotNull { tagsVal.optString(it).trim().takeIf(String::isNotEmpty) }.joinToString(" ")
+        } else {
+            obj.optString("tiktok_hashtags", "").trim()
         }
         val normalizedTags = rawTags
             .split(Regex("\\s+"))

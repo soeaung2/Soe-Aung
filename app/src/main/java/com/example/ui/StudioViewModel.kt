@@ -950,15 +950,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 updateSegmentState(seg.index) { it.copy(ttsStatus = DialogueTtsStatus.GENERATING, ttsError = null) }
                 val ttsFile = File(workDir, "tts_${seg.index}_${System.currentTimeMillis()}.wav")
-                val result = aiClients.synthesizeWithNaraGradio(
-                    gradioBaseUrl = keys.naraGradioUrl,
-                    hfToken = keys.naraHfToken,
-                    cachedSchema = schema,
-                    text = seg.burmeseText,
-                    voiceId = seg.assignedVoiceId,
-                    normalizeNumbers = keys.naraNormalizeNumbers,
-                    outputFile = ttsFile
-                )
+                val result = try {
+                    aiClients.synthesizeWithNaraGradio(
+                        gradioBaseUrl = keys.naraGradioUrl,
+                        hfToken = keys.naraHfToken,
+                        cachedSchema = schema,
+                        text = seg.burmeseText,
+                        voiceId = seg.assignedVoiceId,
+                        normalizeNumbers = keys.naraNormalizeNumbers,
+                        outputFile = ttsFile
+                    )
+                } catch (_: Throwable) {
+                    kotlinx.coroutines.delay(900L)
+                    aiClients.synthesizeWithNaraGradio(
+                        gradioBaseUrl = keys.naraGradioUrl,
+                        hfToken = keys.naraHfToken,
+                        cachedSchema = schema,
+                        text = seg.burmeseText,
+                        voiceId = seg.assignedVoiceId,
+                        normalizeNumbers = keys.naraNormalizeNumbers,
+                        outputFile = ttsFile
+                    )
+                }
                 audioFile = result.audioFile
                 measuredDurationMs = result.durationMs
             }
@@ -1016,7 +1029,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 outputWavFile = masterVoiceoverWav,
                 sampleRate = 24000,
                 backgroundAudioPcm = if (bgMusicPcm.isNotEmpty()) bgMusicPcm else null,
-                backgroundGain = if (bgMusicPcm.isNotEmpty()) 0.72f else 0.0f,
+                backgroundGain = if (bgMusicPcm.isNotEmpty()) 0.55f else 0.0f,
                 minGapMs = 95L,
                 playbackSpeed = RECAP_PLAYBACK_SPEED.toDouble(),
                 voiceTempo = VOICEOVER_SPEECH_TEMPO.toDouble()

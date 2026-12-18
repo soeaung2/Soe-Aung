@@ -267,4 +267,42 @@ class AudioAndAiUnitTest {
         assertTrue("Preserved stereo background music must be clearly audible ($maxInSpeechWindow)", maxInSpeechWindow > 1500)
         assertTrue("Dominant frequency in dialogue window must stay ~520Hz BGM, not 1000Hz dialogue (got ${risingCrossings}Hz)", risingCrossings in 480..580)
     }
+
+    @Test
+    fun `buildSequentialVoiceoverWav fits 100 percent of dense dialogue clips without dropping trailing sentences`() {
+        val sampleRate = 24000
+        // 24 clips * 1.1s = 26.4s raw speech packed into a 20.0s video
+        val denseClips = (0 until 24).map { idx ->
+            val start = idx * 800L
+            val pcm = ShortArray((sampleRate * 1.1).toInt()) { 2800 }
+            TimedPcmClip(startMs = start, endMs = start + 800L, pcmSamples = pcm)
+        }
+        val outWav = File(tempFolder.root, "dense_tail_safe.wav")
+        val res = AudioPipeline.buildSequentialVoiceoverWav(
+            totalDurationMs = 20_000L,
+            clips = denseClips,
+            outputWavFile = outWav,
+            sampleRate = sampleRate,
+            minGapMs = 95L,
+            playbackSpeed = 1.0,
+            voiceTempo = 1.15
+        )
+        assertEquals("Every single clip including final tail lines must be placed", 24, res.placedWindows.size)
+        for (i in 1 until res.placedWindows.size) {
+            assertTrue(
+                "Clips must stay sequential without overlap (${res.placedWindows[i - 1].actualEndMs} <= ${res.placedWindows[i].actualStartMs})",
+                res.placedWindows[i].actualStartMs >= res.placedWindows[i - 1].actualEndMs
+            )
+        }
+        assertTrue("Last clip must fit inside 20s video (${res.placedWindows.last().actualEndMs}ms)", res.placedWindows.last().actualEndMs <= 20_000L)
+    }
+
+    @Test
+    fun `default BlurMaskConfig aligns with SubtitleStyleConfig to cover burned-in captions`() {
+        val sub = com.example.data.SubtitleStyleConfig()
+        val blur = com.example.data.BlurMaskConfig()
+        assertEquals(sub.verticalPositionFraction, blur.verticalPositionFraction, 0.01f)
+        assertTrue("Blur height must generously span caption zone (${blur.heightFraction})", blur.heightFraction >= 0.14f)
+        assertTrue("Blur width must span subtitle width (${blur.widthFraction})", blur.widthFraction >= 0.88f)
+    }
 }
