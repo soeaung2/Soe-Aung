@@ -349,10 +349,10 @@ object AudioPipeline {
             return samples.copyOf(targetSamples)
         }
 
-        val winLen = ((sampleRate * 28) / 1000).coerceIn(256, 1024)
+        val winLen = ((sampleRate * 24) / 1000).coerceIn(256, 1024)
         val overlap = winLen / 2
         val haOut = (winLen - overlap).coerceAtLeast(64)
-        val searchRadius = ((sampleRate * 6) / 1000).coerceIn(24, 180)
+        val searchRadius = ((sampleRate * 8) / 1000).coerceIn(32, 220)
         if (samples.size < winLen * 2) {
             val out = samples.copyOf(targetSamples)
             val fadeLen = minOf((sampleRate * 15) / 1000, out.size / 4)
@@ -459,7 +459,7 @@ object AudioPipeline {
     fun trimSilenceWithFade(
         samples: ShortArray,
         sampleRate: Int = 24000,
-        threshold: Int = 180
+        threshold: Int = 220
     ): ShortArray {
         if (samples.isEmpty()) return samples
         var firstIdx = -1
@@ -479,7 +479,7 @@ object AudioPipeline {
             }
         }
 
-        val pad = (sampleRate * 15) / 1000 // 15ms natural breath buffer
+        val pad = (sampleRate * 10) / 1000 // 10ms crisp breath buffer
         val start = (firstIdx - pad).coerceAtLeast(0)
         val end = (lastIdx + pad).coerceAtMost(samples.lastIndex)
         if (start == 0 && end == samples.lastIndex) return samples
@@ -496,12 +496,29 @@ object AudioPipeline {
     }
 
     /**
-     * Smoothly normalizes voiceover loudness across clips so the single narrator voice stays
-     * steady in volume without abrupt loud/quiet jumps.
+     * Adds subtle vocal articulation crispness ("သွက်လက်ထက်မြတ်တဲ့ အသံ") without harshness or hiss.
+     */
+    fun enhanceVocalPresence(samples: ShortArray): ShortArray {
+        if (samples.size < 4) return samples
+        val out = ShortArray(samples.size)
+        out[0] = samples[0]
+        var prev = samples[0].toFloat()
+        for (i in 1 until samples.size) {
+            val cur = samples[i].toFloat()
+            val crisp = cur + 0.16f * (cur - prev)
+            out[i] = crisp.roundToInt().coerceIn(-30_800, 30_800).toShort()
+            prev = cur
+        }
+        return out
+    }
+
+    /**
+     * Smoothly boosts & levels voiceover loudness for loud, clear, punchy phone-speaker playback
+     * while soft-limiting peaks safely below Short.MAX_VALUE (zero digital clipping).
      */
     fun normalizeVoiceoverRms(
         samples: ShortArray,
-        targetRms: Double = 4200.0
+        targetRms: Double = 7600.0
     ): ShortArray {
         if (samples.isEmpty()) return samples
         var sumSq = 0.0
@@ -512,11 +529,22 @@ object AudioPipeline {
         val rms = kotlin.math.sqrt(sumSq / samples.size.toDouble())
         if (rms < 120.0) return samples
 
-        val gain = (targetRms / rms).coerceIn(0.75, 1.55)
+        val gain = (targetRms / rms).coerceIn(0.80, 2.35)
         if (kotlin.math.abs(gain - 1.0) < 0.05) return samples
 
+        val knee = 23_500.0
+        val maxOut = 30_800.0
         return ShortArray(samples.size) { i ->
-            (samples[i] * gain).roundToInt().coerceIn(-31_000, 31_000).toShort()
+            val raw = samples[i] * gain
+            val absRaw = kotlin.math.abs(raw)
+            val limited = if (absRaw <= knee) {
+                raw
+            } else {
+                val excess = absRaw - knee
+                val compressed = knee + (maxOut - knee) * kotlin.math.tanh(excess / (maxOut - knee))
+                if (raw >= 0.0) compressed else -compressed
+            }
+            limited.roundToInt().coerceIn(-30_800, 30_800).toShort()
         }
     }
 
@@ -534,9 +562,12 @@ object AudioPipeline {
         backgroundAudioPcm: ShortArray? = null,
         backgroundGain: Float = 0.0f,
         minGapMs: Long = 180L,
-        playbackSpeed: Double = 1.0
+        playbackSpeed: Double = 1.0,
+        voiceTempo: Double = 1.0
     ): SequentialAudioResult {
         val safeSpeed = playbackSpeed.coerceIn(0.8, 2.0)
+        val safeVoiceTempo = voiceTempo.coerceIn(0.9, 1.35)
+        val effectiveSpeechBaseScale = safeSpeed * safeVoiceTempo
         val scaledDurationMs = kotlin.math.round(totalDurationMs.toDouble() / safeSpeed).toLong().coerceAtLeast(1000L)
         val totalSamples = ((scaledDurationMs * sampleRate) / 1000L).toInt().coerceAtLeast(sampleRate)
         val mixBuffer = FloatArray(totalSamples)
@@ -553,7 +584,8 @@ object AudioPipeline {
 
         val prepared = indexedSorted.map { (origIdx, clip) ->
             val trimmed = trimSilenceWithFade(clip.pcmSamples, sampleRate)
-            val normalized = normalizeVoiceoverRms(trimmed)
+            val crisp = enhanceVocalPresence(trimmed)
+            val normalized = normalizeVoiceoverRms(crisp)
             Triple(origIdx, clip, normalized)
         }
 
@@ -567,15 +599,15 @@ object AudioPipeline {
             val scaledDesiredMs = kotlin.math.round(clip.startMs.toDouble() / safeSpeed).toLong()
             val desiredStart = ((scaledDesiredMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples - 1)
             val start = if (i == 0) desiredStart else maxOf(desiredStart, probeCursor + gapSamples)
-            val baseScaledLen = (pcm.size / safeSpeed).roundToInt().coerceAtLeast(1)
+            val baseScaledLen = (pcm.size / effectiveSpeechBaseScale).roundToInt().coerceAtLeast(1)
             probeCursor = start + baseScaledLen
         }
 
         var extraOverflowScale = 1.0
         var anchorAtZero = false
         if (probeCursor > totalSamples && prepared.isNotEmpty()) {
-            gapSamples = ((90L * sampleRate) / 1000L).toInt()
-            val totalClipSamplesAtSpeed = prepared.sumOf { (it.third.size / safeSpeed).roundToInt() }.coerceAtLeast(1)
+            gapSamples = ((75L * sampleRate) / 1000L).toInt()
+            val totalClipSamplesAtSpeed = prepared.sumOf { (it.third.size / effectiveSpeechBaseScale).roundToInt() }.coerceAtLeast(1)
             val totalGaps = gapSamples * (prepared.size - 1)
             val firstDesiredMs = kotlin.math.round(prepared.first().second.startMs.toDouble() / safeSpeed).toLong()
             val firstDesired = ((firstDesiredMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples - 1)
@@ -591,7 +623,7 @@ object AudioPipeline {
             }
         }
 
-        val combinedTimeScale = (safeSpeed * extraOverflowScale).coerceAtLeast(1.0)
+        val combinedTimeScale = (effectiveSpeechBaseScale * extraOverflowScale).coerceAtLeast(1.0)
         var cursorSample = 0
         val placedWindows = mutableListOf<PlacedClipWindow>()
 

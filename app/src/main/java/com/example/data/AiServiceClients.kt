@@ -781,7 +781,8 @@ class AiServiceClients(
      */
     suspend fun translateToNaturalBurmese(
         segments: List<TimedSegment>,
-        groqApiKey: String
+        groqApiKey: String,
+        batchSize: Int = 25
     ): List<TimedSegment> = withContext(Dispatchers.IO) {
         val trimmedKey = groqApiKey.trim()
         require(trimmedKey.isNotBlank()) { "Groq API Key ဖြည့်သွင်းပေးပါ။" }
@@ -797,11 +798,14 @@ class AiServiceClients(
             AiApiConfig.GROQ_CHAT_MODELS_PRIORITY
         }
 
-        val batchSize = 20
+        val effectiveBatchSize = batchSize.coerceIn(1, 30)
         val translatedMap = mutableMapOf<Int, Pair<String, String>>() // index -> (burmese, speakerGender)
+        val fullStoryDigest = buildStoryOverviewDigest(segments)
+        var discoveredStoryContext: String? = null
 
-        for (start in segments.indices step batchSize) {
-            val batch = segments.subList(start, minOf(start + batchSize, segments.size))
+        for (start in segments.indices step effectiveBatchSize) {
+            val end = minOf(start + effectiveBatchSize, segments.size)
+            val batch = segments.subList(start, end)
             val inputArray = JSONArray()
             for (seg in batch) {
                 inputArray.put(
@@ -816,27 +820,82 @@ class AiServiceClients(
                 )
             }
 
-            val systemPrompt = """
-                You are a native Burmese movie-recap scriptwriter and Myanmar orthography editor for NT Recap.
-                Translate the entire dialogue sequence cohesively into fluent, natural everyday spoken Burmese (နေ့စဉ်သုံး မြန်မာစကား).
+            val prevTail = if (start > 0) {
+                segments.subList((start - 3).coerceAtLeast(0), start).mapNotNull { prev ->
+                    val prevMy = translatedMap[prev.index]?.first ?: return@mapNotNull null
+                    JSONObject().apply {
+                        put("index", prev.index)
+                        put("speaker", prev.speaker)
+                        put("original", prev.originalText)
+                        put("burmese", prevMy)
+                    }
+                }
+            } else emptyList()
 
-                Follow ALL 12 strict linguistic and timing rules:
-                1. MYANMAR ORTHOGRAPHY (ဗျည်း၊ သရ၊ အသတ်၊ သတ်ပုံ): Spell every Burmese word strictly according to standard Myanmar Unicode orthography (correct consonants, vowels, medials, finals, aukmyit ့ and visarga း). Zero typos or broken Unicode sequences.
-                2. GRAMMAR & SYNTAX (သဒ္ဒါ): Use natural Burmese SOV grammar and accurate postpositions/particles (က၊ ကို၊ မှာ၊ နဲ့၊ ကြောင့်၊ အတွက်၊ နေတယ်၊ ပြီ၊ ခဲ့တယ်၊ လိုက်တယ်၊ မယ်၊ လား). Never use stiff textbook/literary endings (forbidden: သည်။ ၏။ ၌။ ၍။).
-                3. CONJUNCTIONS & FLOW (စကားဆက်): Connect clauses naturally across neighboring lines using everyday spoken connectors (ဒါပေမဲ့၊ ပြီးတော့၊ ဒါကြောင့်၊ ဆိုတော့၊ တကယ်တော့၊ လို့၊ ရင်၊ ပေမဲ့) so the narration flows smoothly without choppy or repetitive breaks.
-                4. NOUNS & PRONOUNS (နာမ် / နာမ်စား): Keep nouns and pronouns consistent with the scene context and speaker relationships (e.g. ကျွန်တော်/ကျွန်မ/ငါ/မင်း/သူ/သူတို့, natural casual address like ဟေ့လူတို့ / အားလုံးပဲ instead of awkward literal "မိတ်ဆွေတို့").
-                5. IDIOMATIC VOCABULARY (ဝေါဟာရ): Translate meaning and idioms naturally — NEVER word-for-word calques (for example, "carrying a baby / pregnant" -> "ကိုယ်ဝန်ဆောင်တာ" or "ဗိုက်ကြီးတာ", NEVER "ကိုယ်ဝန်ထမ်းတာ").
-                6. Keep dialogue lines in the EXACT original order and preserve every input "index" 1-to-1 without duplicating or repeating the same sentence across lines.
-                7. Respect exact start_ms/end_ms scene timing; NEVER merge or split indices.
-                8. NEVER include speaker labels (e.g. "Speaker A:", "Speaker 1:", "Bob:") inside the "burmese" field.
-                9. NEVER invent plot details, stage directions, or commentary outside the script meaning.
-                10. Keep Burmese phrasing concise enough to be spoken comfortably within each line's "seconds" duration.
-                11. Infer character "speaker_gender" ("female", "male", or "neutral") in the JSON metadata ONLY.
-                12. Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
-                {"translations": [{"index": 0, "speaker_gender": "male", "burmese": "..."}]}
+            val upcomingTail = if (end < segments.size) {
+                segments.subList(end, minOf(end + 2, segments.size)).map { nxt ->
+                    JSONObject().apply {
+                        put("index", nxt.index)
+                        put("text", nxt.originalText)
+                    }
+                }
+            } else emptyList()
+
+            val systemPrompt = """
+                You are a master Burmese movie-recap scriptwriter, story dramaturge, and Myanmar orthography editor for NT Recap.
+                Before translating a single word, analyze the FULL story's situation, time/setting, genre mood, character relationships, and plot events so EVERY Burmese line fits the original story naturally and seamlessly (မူရင်းဇာတ်လမ်းနှင့် အံဝင်ခွင်ကျ ဖြစ်စေရန်).
+
+                Follow ALL 14 strict story-context, linguistic, and timing rules:
+                1. FULL STORY & SCENE UNDERSTANDING (ဇာတ်လမ်းအခြေအနေနှင့် အချိန်အခါ): Understand the exact era/setting (modern city, workplace, hospital, school, countryside, historical), genre & emotional tone (thriller suspense, action urgency, heartfelt romance/family drama, horror fear, comedy wit), and what is happening in the scene at each timestamp. Match the Burmese emotional register, rhythm, and interjections (ဟင်၊ တကယ်လား၊ မြန်မြန်လုပ်၊ စိတ်မပူပါနဲ့၊ သွားပြီ) to the real mood of the moment.
+                2. PLOT & EVENT ACCURACY (ဖြစ်ရပ်နှင့် သဘောသဘာဝ): Resolve ambiguous words ("it", "that", "he/she", "they", idioms, sarcasm, foreshadowing) using the full plot arc and neighboring lines so the Burmese sounds like real characters living inside THAT exact story, never disconnected line-by-line literal translation.
+                3. CHARACTER RELATIONSHIPS & REGISTER (နာမ် / နာမ်စား / အခေါ်အဝေါ်): Keep speaker relationships consistent across the whole story — intimate/casual friends or rivals (ငါ/မင်း/နင်/ဟေ့ကောင်), respectful workplace/elders/strangers (ကျွန်တော်/ကျွန်မ/ခင်ဗျား/ရှင်/ဆရာ/အစ်ကို/အစ်မ), or dramatic period terms where appropriate. Avoid awkward literal "မိတ်ဆွေတို့".
+                4. MYANMAR ORTHOGRAPHY (ဗျည်း၊ သရ၊ အသတ်၊ သတ်ပုံ): Spell every Burmese word strictly according to standard Myanmar Unicode orthography (correct consonants, vowels, medials, finals, aukmyit ့ and visarga း). Zero typos or broken Unicode sequences.
+                5. SPOKEN GRAMMAR & SYNTAX (သဒ္ဒါ): Use natural everyday spoken Burmese SOV grammar and living particles (က၊ ကို၊ မှာ၊ နဲ့၊ ကြောင့်၊ နေတယ်၊ ပြီ၊ ခဲ့တယ်၊ လိုက်တယ်၊ တော့မယ်၊ မယ်၊ လား၊ တာပေါ့). NEVER use stiff bookish/literary endings (forbidden: သည်။ ၏။ ၌။ ၍။).
+                6. CONJUNCTIONS & COHESIVE FLOW (စကားဆက်): Connect cause, contrast, and sequence smoothly across neighboring lines using everyday connectors (ဒါပေမဲ့၊ ပြီးတော့၊ ဒါကြောင့်၊ အဲဒီနောက်၊ ဆိုတော့၊ တကယ်တော့၊ လို့၊ ရင်၊ ပေမဲ့).
+                7. IDIOMATIC VOCABULARY (ဝေါဟာရ): Translate cultural idioms and figurative expressions by real meaning — NEVER word-for-word calques (e.g., "carrying a baby / pregnant" -> "ကိုယ်ဝန်ဆောင်တာ" / "ဗိုက်ကြီးတာ", NEVER "ကိုယ်ဝန်ထမ်းတာ").
+                8. Keep lines in EXACT original order and preserve every input "index" 1-to-1 without duplicating or repeating sentences across lines.
+                9. Respect exact start_ms/end_ms scene timing; NEVER merge or split indices.
+                10. NEVER include speaker labels (e.g. "Speaker A:", "Speaker 1:", "Bob:") inside the "burmese" field.
+                11. NEVER invent unrelated plot details, stage directions, or commentary outside the script's real events.
+                12. Keep Burmese phrasing crisp and energetic enough to be spoken comfortably within each line's "seconds" duration.
+                13. Infer character "speaker_gender" ("female", "male", or "neutral") in the JSON metadata ONLY.
+                14. Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
+                {
+                  "story_context": {
+                    "setting_and_time": "...",
+                    "genre_and_mood": "...",
+                    "plot_and_relationships": "...",
+                    "burmese_tone_register": "..."
+                  },
+                  "translations": [{"index": 0, "speaker_gender": "male", "burmese": "..."}]
+                }
             """.trimIndent()
 
-            val userPrompt = "Translate these timed movie dialogue lines into fluent, grammatically accurate everyday spoken Burmese (preserving story continuity from index ${batch.first().index} to ${batch.last().index}):\n$inputArray"
+            val userPrompt = buildString {
+                append("Translate batch indices ${batch.first().index}..${batch.last().index} into vivid, context-accurate everyday spoken Burmese that matches the original story's setting, mood, and events.\n")
+                if (segments.size > effectiveBatchSize && fullStoryDigest.isNotBlank() && start == 0) {
+                    append("\nFULL STORY OVERVIEW (for complete plot, climax, and tone context before translating Batch 1):\n")
+                    append(fullStoryDigest)
+                    append("\n")
+                }
+                if (!discoveredStoryContext.isNullOrBlank()) {
+                    append("\nESTABLISHED STORY CONTEXT (maintain consistency):\n")
+                    append(discoveredStoryContext)
+                    append("\n")
+                }
+                if (prevTail.isNotEmpty()) {
+                    append("\nRECENT PREVIOUS LINES ALREADY TRANSLATED (preserve pronouns, tone, and conjunction flow):\n")
+                    append(JSONArray(prevTail).toString())
+                    append("\n")
+                }
+                if (upcomingTail.isNotEmpty()) {
+                    append("\nUPCOMING NEXT LINES (for smooth transition & foreshadowing awareness — DO NOT include these indices in output):\n")
+                    append(JSONArray(upcomingTail).toString())
+                    append("\n")
+                }
+                append("\nLINES TO TRANSLATE NOW:\n")
+                append(inputArray.toString())
+            }
 
             val respJson = executeGroqChatWithFallback(
                 apiKey = trimmedKey,
@@ -852,6 +911,10 @@ class AiServiceClients(
                 ?.optString("content")
                 ?.trim()
                 .orEmpty()
+
+            if (discoveredStoryContext.isNullOrBlank()) {
+                discoveredStoryContext = extractStoryContextSummary(content)
+            }
 
             val repairedItems = parseAndRepairTranslationJson(content)
             for (item in repairedItems) {
@@ -869,6 +932,33 @@ class AiServiceClients(
                 speakerGender = resolved?.second ?: seg.speakerGender
             )
         }
+    }
+
+    internal fun buildStoryOverviewDigest(segments: List<TimedSegment>, maxChars: Int = 2600): String {
+        if (segments.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (seg in segments) {
+            val line = "[${seg.index}|${seg.speaker}] ${seg.originalText.trim()}\n"
+            if (sb.length + line.length > maxChars) {
+                val tailNote = "...(${segments.size - seg.index} lines remaining; final line [${segments.last().index}]: ${segments.last().originalText.take(120)})"
+                if (sb.length + tailNote.length <= maxChars + 180) sb.append(tailNote)
+                break
+            }
+            sb.append(line)
+        }
+        return sb.toString().trim()
+    }
+
+    internal fun extractStoryContextSummary(rawContent: String): String? {
+        val cleaned = rawContent.trim()
+            .replace(Regex("^```(?:json)?\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s*```$"), "")
+            .replace(Regex(",\\s*([}\\]])"), "$1")
+            .trim()
+        val objSlice = extractBracketSlice(cleaned, '{', '}') ?: return null
+        val obj = runCatching { JSONObject(objSlice) }.getOrNull() ?: return null
+        val ctxObj = obj.optJSONObject("story_context") ?: return null
+        return ctxObj.toString().takeIf { it.length > 4 }
     }
 
     internal fun normalizeBurmeseScript(text: String): String {

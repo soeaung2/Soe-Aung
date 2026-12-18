@@ -3,6 +3,7 @@ package com.example.data
 import android.graphics.Color as AndroidColor
 
 const val RECAP_PLAYBACK_SPEED = 1.0f
+const val VOICEOVER_SPEECH_TEMPO = 1.15f
 
 enum class SttProvider(val displayName: String) {
     ASSEMBLY_AI("AssemblyAI"),

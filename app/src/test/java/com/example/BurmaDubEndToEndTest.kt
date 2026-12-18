@@ -956,4 +956,78 @@ class BurmaDubEndToEndTest {
         landscapeScene.recycle()
         renderedLandscape.recycle()
     }
+
+    @Test
+    fun `translateToNaturalBurmese shares story_context, full plot digest, and prior Burmese lines across batches`() = runBlocking {
+        val capturedUserPrompts = mutableListOf<String>()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/models") { ex ->
+            val body = JSONObject().put(
+                "data",
+                JSONArray().put(JSONObject().put("id", AiApiConfig.GROQ_PRIMARY_MODEL))
+            ).toString().toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/chat/completions") { ex ->
+            val reqJson = JSONObject(ex.requestBody.bufferedReader().readText())
+            val messages = reqJson.getJSONArray("messages")
+            val userMsg = messages.getJSONObject(1).getString("content")
+            capturedUserPrompts += userMsg
+
+            val respPayload = if (capturedUserPrompts.size == 1) {
+                JSONObject()
+                    .put(
+                        "story_context",
+                        JSONObject()
+                            .put("setting_and_time", "Rainy night hospital emergency")
+                            .put("genre_and_mood", "Tense family thriller")
+                            .put("plot_and_relationships", "Sister searching for missing brother")
+                            .put("burmese_tone_register", "Urgent intimate spoken Burmese")
+                    )
+                    .put(
+                        "translations",
+                        JSONArray()
+                            .put(JSONObject().put("index", 0).put("speaker_gender", "female").put("burmese", "မောင်လေး ဘယ်ရောက်သွားတာလဲ။"))
+                            .put(JSONObject().put("index", 1).put("speaker_gender", "male").put("burmese", "အစ်မ မစိုးရိမ်ပါနဲ့၊ ကျွန်တော် ရှာနေပြီ။"))
+                    ).toString()
+            } else {
+                JSONObject().put(
+                    "translations",
+                    JSONArray()
+                        .put(JSONObject().put("index", 2).put("speaker_gender", "female").put("burmese", "ဒါပေမဲ့ အချိန်သိပ်မကျန်တော့ဘူး။"))
+                ).toString()
+            }
+            val chatResp = JSONObject().put(
+                "choices",
+                JSONArray().put(
+                    JSONObject().put(
+                        "message",
+                        JSONObject().put("role", "assistant").put("content", respPayload)
+                    )
+                )
+            ).toString().toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, chatResp.size.toLong())
+            ex.responseBody.use { it.write(chatResp) }
+        }
+        server.start()
+        try {
+            val clients = AiServiceClients(groqBaseUrl = "http://127.0.0.1:${server.address.port}")
+            val segments = listOf(
+                TimedSegment(0, 0L, 2000L, "Where did my brother go?", speaker = "Speaker A"),
+                TimedSegment(1, 2200L, 4500L, "Don't worry sis, I'm searching.", speaker = "Speaker B"),
+                TimedSegment(2, 4700L, 7000L, "But we don't have much time left!", speaker = "Speaker A")
+            )
+            val result = clients.translateToNaturalBurmese(segments, "gsk_context_test", batchSize = 2)
+            assertEquals(2, capturedUserPrompts.size)
+            assertTrue("Batch 1 must receive FULL STORY OVERVIEW including index 2", capturedUserPrompts[0].contains("FULL STORY OVERVIEW") && capturedUserPrompts[0].contains("[2|Speaker A]"))
+            assertTrue("Batch 2 must receive ESTABLISHED STORY CONTEXT", capturedUserPrompts[1].contains("Rainy night hospital emergency"))
+            assertTrue("Batch 2 must receive previously translated Burmese line for flow", capturedUserPrompts[1].contains("ကျွန်တော် ရှာနေပြီ"))
+            assertEquals("ဒါပေမဲ့ အချိန်သိပ်မကျန်တော့ဘူး။", result[2].burmeseText)
+        } finally {
+            server.stop(0)
+        }
+    }
 }

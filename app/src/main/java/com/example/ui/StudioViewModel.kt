@@ -24,6 +24,7 @@ import com.example.data.ProcessStepState
 import com.example.data.ProcessStepType
 import com.example.data.ProviderConnectionStatus
 import com.example.data.RECAP_PLAYBACK_SPEED
+import com.example.data.VOICEOVER_SPEECH_TEMPO
 import com.example.data.StepStatus
 import com.example.data.SttProvider
 import com.example.data.SubtitleStyleConfig
@@ -986,7 +987,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
         val masterVoiceoverWav = File(workDir, "master_voiceover_full.wav")
         val seqAudioResult = withContext(Dispatchers.IO) {
-            // Sequential non-overlapping Myanmar Voiceover ONLY (natural 1.0x timing, pitch-preserved)
+            // Sequential non-overlapping Myanmar Voiceover: brisk energetic pace (+15%), louder presence, pitch-preserved, normal 1.0x video
             AudioPipeline.buildSequentialVoiceoverWav(
                 totalDurationMs = fullDurationMs,
                 clips = timedClips,
@@ -994,8 +995,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 sampleRate = 24000,
                 backgroundAudioPcm = null,
                 backgroundGain = 0.0f,
-                minGapMs = 180L,
-                playbackSpeed = RECAP_PLAYBACK_SPEED.toDouble()
+                minGapMs = 95L,
+                playbackSpeed = RECAP_PLAYBACK_SPEED.toDouble(),
+                voiceTempo = VOICEOVER_SPEECH_TEMPO.toDouble()
             )
         }
         val windowByClipOrder = seqAudioResult.placedWindows.associateBy { it.segmentIndex }

@@ -198,4 +198,31 @@ class AudioAndAiUnitTest {
         assertTrue("First duration scaled to ~2000ms (${first.actualEndMs - first.actualStartMs}ms)", abs((first.actualEndMs - first.actualStartMs) - 2000L) <= 80L)
         assertTrue("Second clip (${second.actualStartMs}ms) must not overlap first (${first.actualEndMs}ms)", second.actualStartMs >= first.actualEndMs + 80L)
     }
+
+    @Test
+    fun `crisp energetic voiceover boosts loudness and speaking pace while keeping video at 1_0x`() {
+        val sampleRate = 24000
+        val clip1 = ShortArray(sampleRate * 2) { i ->
+            (kotlin.math.sin(2.0 * kotlin.math.PI * 180.0 * i / sampleRate) * 2800.0).toInt().toShort()
+        }
+        val outWav = File(tempFolder.root, "crisp_energetic.wav")
+        val res = AudioPipeline.buildSequentialVoiceoverWav(
+            totalDurationMs = 10_000L,
+            clips = listOf(TimedPcmClip(startMs = 500L, endMs = 2500L, pcmSamples = clip1)),
+            outputWavFile = outWav,
+            sampleRate = sampleRate,
+            minGapMs = 95L,
+            playbackSpeed = 1.0,
+            voiceTempo = 1.15
+        )
+        assertTrue("Video duration remains 1.0x (~10000ms, got ${res.totalDurationMs}ms)", abs(res.totalDurationMs - 10_000L) <= 20L)
+        assertEquals(1, res.placedWindows.size)
+        val placedDurMs = res.placedWindows[0].actualEndMs - res.placedWindows[0].actualStartMs
+        assertTrue("Voiceover duration should be brisker (~1739ms vs 2000ms, got ${placedDurMs}ms)", placedDurMs in 1600L..1860L)
+
+        val decoded = AudioPipeline.decodeAudioFileToPcm24kMono(outWav, sampleRate)
+        val activeSlice = decoded.sliceArray((0.7 * sampleRate).toInt() until (2.0 * sampleRate).toInt())
+        val peak = activeSlice.maxOf { abs(it.toInt()) }
+        assertTrue("Voiceover should be noticeably louder and crisp without clipping ($peak)", peak in 6000..30_800)
+    }
 }
