@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.UploadFile
@@ -110,10 +112,12 @@ fun VideoPreview9x16(
     branding: BrandingConfig,
     activeBottomTab: EditorBottomTab,
     highlightBlurFrame: Boolean = false,
+    isExpanded: Boolean = false,
+    onToggleExpand: () -> Unit = {},
     onPickVideoClick: () -> Unit,
     onMoveLogoDelta: (Float, Float) -> Unit = { _, _ -> },
     onMoveWatermarkDelta: (Float, Float) -> Unit,
-    maxPreviewHeight: Dp = 250.dp,
+    maxPreviewHeight: Dp = 320.dp,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -187,7 +191,7 @@ fun VideoPreview9x16(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (videoUri == null || exoPlayer == null) {
-            val dropzoneWidth = (maxPreviewHeight * (9f / 16f)).coerceIn(96.dp, 180.dp)
+            val dropzoneWidth = (maxPreviewHeight * (9f / 16f)).coerceIn(124.dp, 220.dp)
             Surface(
                 modifier = Modifier
                     .width(dropzoneWidth)
@@ -328,9 +332,10 @@ fun VideoPreview9x16(
                             )
                         }
 
-                        // 3. Compact Live Burmese Subtitle Preview (centered accurately on verticalPositionFraction)
+                        // 3. Proportional Live Burmese Subtitle Preview (scales with preview width to match 720p render)
                         val sampleLine = "မင်္ဂလာပါ၊ နေ့စဉ်သုံး မြန်မာစကားနဲ့ အသံသွင်းကြည့်ရအောင်"
-                        val scaledSp = (subtitleStyle.fontSizeSp * 0.44f).coerceIn(7.5f, 15f).sp
+                        val widthScale = (maxWidth.value / 360f).coerceIn(0.32f, 1.0f)
+                        val scaledSp = (subtitleStyle.fontSizeSp * widthScale * 1.12f).coerceIn(8.5f, 20f).sp
                         var subtitleBoxHeightPx by remember { mutableIntStateOf(0) }
                         val subOffsetYPx = ((heightPx * subtitleStyle.verticalPositionFraction) - subtitleBoxHeightPx / 2f)
                             .roundToInt()
@@ -339,7 +344,7 @@ fun VideoPreview9x16(
                             fontFamily = NotoSansMyanmarFamily,
                             fontWeight = if (subtitleStyle.isBold) FontWeight.Bold else FontWeight.Normal,
                             fontSize = scaledSp,
-                            lineHeight = scaledSp * 1.3f,
+                            lineHeight = scaledSp * 1.25f,
                             textAlign = TextAlign.Center
                         )
 
@@ -357,7 +362,7 @@ fun VideoPreview9x16(
                                     style = textStyleBase.copy(
                                         color = Color(subtitleStyle.outlineColorArgb),
                                         drawStyle = Stroke(
-                                            width = subtitleStyle.outlineWidthPx * 0.55f,
+                                            width = (subtitleStyle.outlineWidthPx * widthScale * 1.15f).coerceAtLeast(1.5f),
                                             join = StrokeJoin.Round
                                         )
                                     )
@@ -529,9 +534,20 @@ fun VideoPreview9x16(
                             style = MaterialTheme.typography.labelSmall,
                             color = MutedGray,
                             modifier = Modifier
-                                .padding(end = 6.dp)
+                                .padding(end = 2.dp)
                                 .testTag("preview_duration_text")
                         )
+                        IconButton(
+                            onClick = onToggleExpand,
+                            modifier = Modifier.testTag("preview_expand_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
+                                contentDescription = if (isExpanded) "Shrink preview" else "Expand preview",
+                                tint = SoftBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }

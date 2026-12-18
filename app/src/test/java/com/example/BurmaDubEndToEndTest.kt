@@ -124,8 +124,9 @@ class BurmaDubEndToEndTest {
         composeRule.onNodeWithTag("start_button").assertIsDisplayed()
         composeRule.onNodeWithTag("editor_bottom_nav").assertIsDisplayed()
 
-        // Circular logo overlay & upload/remove controls must exist on preview & watermark tab
+        // Circular logo overlay, expand preview toggle & upload/remove controls must exist on preview & watermark tab
         composeRule.onNodeWithTag("draggable_circular_logo").assertExists()
+        composeRule.onNodeWithTag("preview_expand_toggle").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("watermark_settings_section").assertExists()
         composeRule.onNodeWithTag("pick_logo_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("remove_logo_button").performScrollTo().assertIsDisplayed()

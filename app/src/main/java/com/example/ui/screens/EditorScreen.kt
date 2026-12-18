@@ -4,6 +4,9 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -56,8 +59,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -121,6 +127,7 @@ fun EditorScreen(
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var isPreviewExpanded by remember { mutableStateOf(false) }
 
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -279,12 +286,17 @@ fun EditorScreen(
                 .padding(innerPadding)
                 .imePadding()
         ) {
-            // Responsive Sticky 9:16 Preview Height: ultra-compact so tool controls need minimal scrolling
-            val stickyPreviewHeight = if (uiState.selectedVideoUri != null) {
-                (maxHeight * 0.24f).coerceIn(96.dp, 192.dp)
-            } else {
-                (maxHeight * 0.29f).coerceIn(112.dp, 212.dp)
+            // Larger, clearly visible Preview Stage with optional one-tap Expand mode
+            val targetPreviewHeight = when {
+                uiState.selectedVideoUri == null -> (maxHeight * 0.34f).coerceIn(140.dp, 260.dp)
+                isPreviewExpanded -> (maxHeight * 0.56f).coerceIn(220.dp, 460.dp)
+                else -> (maxHeight * 0.38f).coerceIn(160.dp, 320.dp)
             }
+            val stickyPreviewHeight by animateDpAsState(
+                targetValue = targetPreviewHeight,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                label = "preview_stage_height"
+            )
 
             Column(
                 modifier = Modifier
@@ -309,6 +321,8 @@ fun EditorScreen(
                         branding = uiState.branding,
                         activeBottomTab = uiState.activeBottomTab,
                         highlightBlurFrame = uiState.activeToolTab == EditorToolTab.ORIGINAL_BLUR,
+                        isExpanded = isPreviewExpanded,
+                        onToggleExpand = { isPreviewExpanded = !isPreviewExpanded },
                         onPickVideoClick = {
                             videoPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
