@@ -76,13 +76,12 @@ class BurmaDubEndToEndTest {
 
     @Test
     @Config(qualifiers = "w412dp-h915dp-xxhdpi")
-    fun `editor screen shows NT Recap header, sticky 9x16 preview, bottom navigation, and circular logo controls`() {
-        var selectedBottomTab: EditorBottomTab? = null
+    fun `editor screen keeps minimalist UI by hiding tabs and manual panels while opening settings when keys missing`() {
+        var settingsOpened = false
         val context = ApplicationProvider.getApplicationContext<Context>()
         val logoFile = File(context.cacheDir, "test_circle_logo.png").apply { writeBytes(ByteArray(64)) }
         val state = StudioUiState(
             selectedVideoUri = Uri.parse("content://media/external/video/media/42"),
-            activeBottomTab = EditorBottomTab.WATERMARK,
             branding = BrandingConfig(logoUriString = Uri.fromFile(logoFile).toString())
         )
 
@@ -91,7 +90,7 @@ class BurmaDubEndToEndTest {
                 EditorScreen(
                     uiState = state,
                     onVideoPicked = {},
-                    onSelectBottomTab = { selectedBottomTab = it },
+                    onSelectBottomTab = {},
                     onUpdateSubtitle = {},
                     onUpdateBlur = {},
                     onUpdateBranding = {},
@@ -111,9 +110,9 @@ class BurmaDubEndToEndTest {
                     onTestNaraVoice = { _, _, _, _ -> },
                     onReplayTestAudio = {},
                     onSaveAllKeys = {},
-                    onOpenSettings = {},
+                    onOpenSettings = { settingsOpened = true },
                     onStartClick = {},
-                    canStartCheck = { false to "Video required" },
+                    canStartCheck = { false to "API keys required" },
                     onClearToast = {}
                 )
             }
@@ -122,23 +121,64 @@ class BurmaDubEndToEndTest {
 
         composeRule.onNodeWithTag("brand_title").assertTextContains("NT Recap")
         composeRule.onNodeWithTag("start_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("editor_bottom_nav").assertIsDisplayed()
+        composeRule.onNodeWithTag("change_video_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("auto_background_note").assertIsDisplayed()
 
-        // Circular logo overlay, expand preview toggle & upload/remove controls must exist on preview & watermark tab
+        // Saved logo overlay & preview expand remain live on preview
         composeRule.onNodeWithTag("draggable_circular_logo").assertExists()
         composeRule.onNodeWithTag("preview_expand_toggle").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("watermark_settings_section").assertExists()
+
+        // Cluttered bottom nav tabs & manual settings panels must be HIDDEN on the main screen
+        composeRule.onNodeWithTag("editor_bottom_nav").assertDoesNotExist()
+        composeRule.onNodeWithTag("subtitle_settings_section").assertDoesNotExist()
+        composeRule.onNodeWithTag("voice_settings_section").assertDoesNotExist()
+        composeRule.onNodeWithTag("watermark_settings_section").assertDoesNotExist()
+        composeRule.onNodeWithTag("groq_key_input").assertDoesNotExist()
+
+        // Tapping Start without required keys redirects cleanly to Settings sheet
+        composeRule.onNodeWithTag("start_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue("Expected Settings sheet to open when keys are missing", settingsOpened)
+    }
+
+    @Test
+    fun `settings sheet hides advanced studio controls by default and expands them on toggle`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val logoFile = File(context.cacheDir, "settings_circle_logo.png").apply { writeBytes(ByteArray(64)) }
+
+        composeRule.setContent {
+            BurmaDubTheme(darkTheme = false) {
+                SettingsSheet(
+                    currentKeys = ApiKeysConfig(),
+                    naraDiagnostics = NaraTtsDiagnosticsState(),
+                    branding = BrandingConfig(logoUriString = Uri.fromFile(logoFile).toString()),
+                    onDismiss = {},
+                    onSaveAndChange = {},
+                    onTestNaraConnection = { _, _ -> },
+                    onTestNaraVoice = { _, _, _, _ -> },
+                    onReplayTestAudio = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Hidden by default inside SettingsSheet
+        composeRule.onNodeWithTag("subtitle_settings_section").assertDoesNotExist()
+        composeRule.onNodeWithTag("voice_settings_section").assertDoesNotExist()
+        composeRule.onNodeWithTag("watermark_settings_section").assertDoesNotExist()
+
+        // Expanding reveals all controls while preserving live DataStore callbacks
+        composeRule.onNodeWithTag("advanced_studio_options_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("subtitle_settings_section").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("voice_settings_section").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("watermark_settings_section").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("pick_logo_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("remove_logo_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("watermark_name_input").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("watermark_size_slider").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("watermark_alpha_slider").performScrollTo().assertIsDisplayed()
-
-        // Bottom navigation switches tabs cleanly
-        composeRule.onNodeWithTag("bottom_nav_VOICE").performClick()
-        assertEquals(EditorBottomTab.VOICE, selectedBottomTab)
-        composeRule.onNodeWithTag("bottom_nav_API_KEYS").performClick()
-        assertEquals(EditorBottomTab.API_KEYS, selectedBottomTab)
     }
 
     @Test
@@ -367,6 +407,14 @@ class BurmaDubEndToEndTest {
         composeRule.onNodeWithTag("overall_percent_text").assertIsDisplayed()
         composeRule.onNodeWithText("100%").assertIsDisplayed()
 
+        // 7 technical pipeline step cards are HIDDEN by default while running in background
+        composeRule.onNodeWithTag("step_card_UPLOAD").assertDoesNotExist()
+        composeRule.onNodeWithTag("step_card_TRANSCRIBE").assertDoesNotExist()
+        composeRule.onNodeWithTag("step_card_RENDER_VIDEO").assertDoesNotExist()
+
+        // Expanding details toggle reveals all 7 completed background steps
+        composeRule.onNodeWithTag("processing_details_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
         ProcessStepType.entries.forEach { stepType ->
             composeRule.onNodeWithTag("step_card_${stepType.name}").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("step_check_${stepType.name}").assertExists()
@@ -879,16 +927,26 @@ class BurmaDubEndToEndTest {
         composeRule.onNodeWithTag("video_download_button").performScrollTo().assertIsDisplayed().performClick()
         assertTrue(videoDownloaded)
 
+        // Caption and hashtag text editors are HIDDEN by default
+        composeRule.onNodeWithTag("thumbnail_caption_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("tiktok_hashtags_input").assertDoesNotExist()
+
+        // Thumbnail preview & download remain directly available; caption editor opens on toggle
         composeRule.onNodeWithTag("thumbnail_preview_image").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("thumbnail_edit_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("thumbnail_caption_input").performScrollTo().performTextInput("!")
         assertTrue("Edited caption should reflect typed input: $editedCaption", editedCaption.contains("!"))
 
         composeRule.onNodeWithTag("thumbnail_download_button").performScrollTo().assertIsDisplayed().performClick()
         assertTrue(thumbDownloaded)
 
-        composeRule.onNodeWithTag("tiktok_hashtags_input").performScrollTo().assertIsDisplayed()
+        // Hashtags Copy All works directly without exposing the editor; edit toggle reveals field
         composeRule.onNodeWithTag("copy_hashtags_button").performScrollTo().performClick()
         composeRule.onNodeWithTag("hashtags_copied_badge").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("hashtags_edit_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("tiktok_hashtags_input").performScrollTo().assertIsDisplayed()
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -28,10 +29,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tag
@@ -108,6 +109,8 @@ fun ResultScreen(
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     var hashtagsCopied by remember { mutableStateOf(false) }
+    var showThumbnailEditor by remember { mutableStateOf(false) }
+    var showHashtagsEditor by remember { mutableStateOf(false) }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -153,11 +156,7 @@ fun ResultScreen(
                                     modifier = Modifier.testTag("result_screen_title")
                                 )
                                 Text(
-                                    text = if (kotlin.math.abs(RECAP_PLAYBACK_SPEED - 1.0f) > 0.01f) {
-                                        "Render Video (${RECAP_PLAYBACK_SPEED}x) • AI Thumbnail • TikTok Hashtags"
-                                    } else {
-                                        "Render Video (9:16) • AI Thumbnail • TikTok Hashtags"
-                                    },
+                                    text = "Ready to download & share",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedGray,
                                     maxLines = 1,
@@ -237,17 +236,23 @@ fun ResultScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(Icons.Rounded.Image, contentDescription = null, tint = SoftBlue, modifier = Modifier.size(18.dp))
-                                Text("AI Story Thumbnail (9:16)", style = MaterialTheme.typography.titleMedium, color = DarkNavy)
+                                Text("Thumbnail (9:16)", style = MaterialTheme.typography.titleMedium, color = DarkNavy)
                             }
-                            Surface(
-                                shape = RoundedCornerShape(99.dp),
-                                color = SoftSkyBlue
+                            OutlinedButton(
+                                onClick = { showThumbnailEditor = !showThumbnailEditor },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, CardBorderBlue),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("thumbnail_edit_toggle")
                             ) {
+                                Icon(Icons.Rounded.Edit, contentDescription = null, tint = SoftBlue, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "Scene ${formatResultSec(uiState.bestSceneMs)}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                                    color = SoftBlue,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    text = if (showThumbnailEditor) "ပိတ်ရန်" else "ပြင်ရန်",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = DarkNavy
                                 )
                             }
                         }
@@ -291,20 +296,22 @@ fun ResultScreen(
                             }
                         }
 
-                        OutlinedTextField(
-                            value = uiState.thumbnailCaption,
-                            onValueChange = onUpdateThumbnailCaption,
-                            label = { Text("Thumbnail Caption (ပုံထိပ်အလယ်)") },
-                            placeholder = { Text("ဇာတ်လမ်းခေါင်းစဉ် ရေးပါ...") },
-                            minLines = 2,
-                            maxLines = 3,
-                            textStyle = MaterialTheme.typography.bodyLarge,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = lightFieldColors(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("thumbnail_caption_input")
-                        )
+                        AnimatedVisibility(visible = showThumbnailEditor) {
+                            OutlinedTextField(
+                                value = uiState.thumbnailCaption,
+                                onValueChange = onUpdateThumbnailCaption,
+                                label = { Text("Thumbnail Caption (ပုံထိပ်အလယ်)") },
+                                placeholder = { Text("ဇာတ်လမ်းခေါင်းစဉ် ရေးပါ...") },
+                                minLines = 2,
+                                maxLines = 3,
+                                textStyle = MaterialTheme.typography.bodyLarge,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = lightFieldColors(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("thumbnail_caption_input")
+                            )
+                        }
 
                         uiState.thumbnailMessage?.let { msg ->
                             Surface(
@@ -379,33 +386,45 @@ fun ResultScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(Icons.Rounded.Tag, contentDescription = null, tint = SoftBlue, modifier = Modifier.size(18.dp))
-                                Text("TikTok Story Hashtags", style = MaterialTheme.typography.titleMedium, color = DarkNavy)
+                                Text("TikTok Hashtags", style = MaterialTheme.typography.titleMedium, color = DarkNavy)
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            OutlinedButton(
+                                onClick = { showHashtagsEditor = !showHashtagsEditor },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, CardBorderBlue),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("hashtags_edit_toggle")
                             ) {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = SoftBlue, modifier = Modifier.size(14.dp))
-                                Text("AI Matched", style = MaterialTheme.typography.labelSmall, color = SoftBlue)
+                                Icon(Icons.Rounded.Edit, contentDescription = null, tint = SoftBlue, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (showHashtagsEditor) "ပိတ်ရန်" else "ကြည့်/ပြင်ရန်",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = DarkNavy
+                                )
                             }
                         }
 
-                        OutlinedTextField(
-                            value = uiState.hashtagsText,
-                            onValueChange = {
-                                hashtagsCopied = false
-                                onUpdateHashtags(it)
-                            },
-                            label = { Text("TikTok Hashtags") },
-                            minLines = 3,
-                            maxLines = 5,
-                            textStyle = MaterialTheme.typography.bodyMedium,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = lightFieldColors(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("tiktok_hashtags_input")
-                        )
+                        AnimatedVisibility(visible = showHashtagsEditor) {
+                            OutlinedTextField(
+                                value = uiState.hashtagsText,
+                                onValueChange = {
+                                    hashtagsCopied = false
+                                    onUpdateHashtags(it)
+                                },
+                                label = { Text("TikTok Hashtags") },
+                                minLines = 3,
+                                maxLines = 5,
+                                textStyle = MaterialTheme.typography.bodyMedium,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = lightFieldColors(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("tiktok_hashtags_input")
+                            )
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

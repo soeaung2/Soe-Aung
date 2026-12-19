@@ -172,6 +172,9 @@ class MainActivity : ComponentActivity() {
                         currentKeys = uiState.apiKeys,
                         providersDiagnostics = uiState.apiProvidersDiagnostics,
                         naraDiagnostics = uiState.naraDiagnostics,
+                        subtitleStyle = uiState.subtitleStyle,
+                        blurMask = uiState.blurMask,
+                        branding = uiState.branding,
                         onDismiss = viewModel::closeSettings,
                         onSaveAndChange = viewModel::saveAndChangeKeys,
                         onSaveGroqKey = { key ->
@@ -210,7 +213,30 @@ class MainActivity : ComponentActivity() {
                         },
                         onTestNaraConnection = viewModel::testNaraConnection,
                         onTestNaraVoice = viewModel::testNaraVoice,
-                        onReplayTestAudio = viewModel::replayTestAudio
+                        onReplayTestAudio = viewModel::replayTestAudio,
+                        onUpdateSubtitle = viewModel::updateSubtitleStyle,
+                        onUpdateBlur = viewModel::updateBlurMask,
+                        onUpdateBranding = viewModel::updateBranding,
+                        onSelectSttProvider = { provider ->
+                            viewModel.updateApiKeysAndSave(
+                                transform = { it.copy(sttProvider = provider) },
+                                toastMessage = "Transcribe Engine ကို ${provider.displayName} သို့ ပြောင်းလဲပြီးပါပြီ။"
+                            )
+                        },
+                        onSelectNaraVoice = { voice ->
+                            viewModel.updateApiKeysAndSave(
+                                transform = { it.copy(naraVoice = voice) },
+                                toastMessage = "Nara Voice ကို ${voice.displayName} သို့ ရွေးချယ်ပြီးပါပြီ။"
+                            )
+                        },
+                        onToggleNormalizeNumbers = { norm ->
+                            viewModel.updateApiKeysAndSave(
+                                transform = { it.copy(naraNormalizeNumbers = norm) },
+                                toastMessage = "Number Normalization setting ကို သိမ်းဆည်းပြီးပါပြီ။"
+                            )
+                        },
+                        onLogoPicked = viewModel::selectLogoImage,
+                        onRemoveLogo = viewModel::removeLogoImage
                     )
                 }
             }

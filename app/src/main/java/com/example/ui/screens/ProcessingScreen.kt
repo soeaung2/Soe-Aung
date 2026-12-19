@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -29,9 +30,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
@@ -51,7 +55,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -112,8 +118,10 @@ fun ProcessingScreen(
         targetValue = (uiState.overallPercent / 100f).coerceIn(0f, 1f),
         label = "overall_progress"
     )
+    var showStepDetails by remember { mutableStateOf(false) }
     val currentActiveStep = uiState.steps.firstOrNull { it.status == StepStatus.IN_PROGRESS }
         ?: uiState.steps.firstOrNull { it.status == StepStatus.FAILED }
+    val completedStepsCount = uiState.steps.count { it.status == StepStatus.COMPLETED }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -249,25 +257,27 @@ fun ProcessingScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = when {
-                                        uiState.renderOutput != null -> "Render ပြီးစီးပါပြီ (720×1280 MP4)"
+                                        uiState.renderOutput != null -> "ဗီဒီယို အဆင်သင့်ဖြစ်ပါပြီ"
                                         uiState.processingError != null -> "လုပ်ငန်းစဉ် ရပ်တန့်နေပါသည်"
-                                        currentActiveStep != null -> "လက်ရှိအဆင့် • ${currentActiveStep.type.title}"
-                                        else -> "Nara Mini V1 ဖြင့် ပြင်ဆင်နေသည်"
+                                        currentActiveStep != null -> friendlyStepHeadline(currentActiveStep.type)
+                                        else -> "ဗီဒီယိုကို ပြင်ဆင်နေပါသည်"
                                     },
                                     style = MaterialTheme.typography.titleMedium,
                                     color = DarkNavy,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (currentActiveStep != null && currentActiveStep.detail.isNotBlank()) {
-                                    Text(
-                                        text = currentActiveStep.detail,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MutedGray,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                Text(
+                                    text = when {
+                                        uiState.renderOutput != null -> "အဆင့်အားလုံး နောက်ကွယ်မှ အောင်မြင်စွာ ပြီးစီးပါပြီ"
+                                        uiState.processingError != null -> "အောက်ပါ အကြောင်းပြချက်ကို စစ်ဆေးပြီး ပြန်စမ်းပါ"
+                                        else -> "နောက်ကွယ်မှ အလိုအလျောက် လုပ်ဆောင်နေပါသည် ($completedStepsCount/${uiState.steps.size})"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedGray,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
@@ -293,9 +303,57 @@ fun ProcessingScreen(
                     }
                 }
 
-                // 7 Premium Pipeline Step Cards (Speaker A/B & dialogue scripts run cleanly behind the scenes)
-                uiState.steps.forEachIndexed { idx, step ->
-                    StepStatusCard(index = idx + 1, step = step)
+                // Collapsed-by-default toggle for technical background steps
+                Surface(
+                    onClick = { showStepDetails = !showStepDetails },
+                    shape = RoundedCornerShape(14.dp),
+                    color = PureWhite,
+                    border = BorderStroke(1.dp, CardBorderBlue),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("processing_details_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = SoftBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (showStepDetails) "အသေးစိတ် ဖျောက်ရန်" else "အသေးစိတ်ကြည့်ရန် ($completedStepsCount/${uiState.steps.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = DarkNavy
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showStepDetails) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (showStepDetails) "Hide details" else "Show details",
+                            tint = MutedGray
+                        )
+                    }
+                }
+
+                // 7 Background Pipeline Step Cards (Hidden by default so main processing screen stays clean)
+                AnimatedVisibility(visible = showStepDetails) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        uiState.steps.forEachIndexed { idx, step ->
+                            StepStatusCard(index = idx + 1, step = step)
+                        }
+                    }
                 }
 
                 // Error Banner with Retry / Key Check
@@ -535,6 +593,18 @@ private fun RenderedResultPlayerCard(
                 )
             }
         }
+    }
+}
+
+private fun friendlyStepHeadline(type: com.example.data.ProcessStepType): String {
+    return when (type) {
+        com.example.data.ProcessStepType.UPLOAD -> "ဗီဒီယို ပြင်ဆင်နေပါသည်"
+        com.example.data.ProcessStepType.EXTRACT_AUDIO -> "အသံပိုင်းဆိုင်ရာ ပြင်ဆင်နေပါသည်"
+        com.example.data.ProcessStepType.TRANSCRIBE -> "စကားပြောစာသားများ ဖတ်ရှုနေပါသည်"
+        com.example.data.ProcessStepType.TRANSLATE -> "မြန်မာဘာသာသို့ ပြန်ဆိုနေပါသည်"
+        com.example.data.ProcessStepType.TIMELINE_CAPTION -> "မြန်မာအသံသွင်းနေပါသည်"
+        com.example.data.ProcessStepType.SUBTITLES -> "စာတန်းထိုးများ ချိန်ကိုက်နေပါသည်"
+        com.example.data.ProcessStepType.RENDER_VIDEO -> "ဗီဒီယို အပြီးသတ် ထုတ်လုပ်နေပါသည်"
     }
 }
 
