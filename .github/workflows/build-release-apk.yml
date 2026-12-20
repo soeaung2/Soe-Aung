@@ -73,21 +73,74 @@ jobs:
           fi
 
           KEYSTORE_FILE="$GITHUB_WORKSPACE/release-upload.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"
-          EFFECTIVE_KEY_PASS="${SECRET_KEY_PASS:-$SECRET_STORE_PASS}"
+          RAW_B64="$(printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | tr '_-' '/+')"
+          # Remove accidental leading/trailing quotes from pasted secrets
+          RAW_B64="${RAW_B64#\"}"
+          RAW_B64="${RAW_B64%\"}"
+          RAW_B64="${RAW_B64#\'}"
+          RAW_B64="${RAW_B64%\'}"
+          MOD=$(( ${#RAW_B64} % 4 ))
+          if [ "$MOD" -eq 2 ]; then
+            RAW_B64="${RAW_B64}=="
+          elif [ "$MOD" -eq 3 ]; then
+            RAW_B64="${RAW_B64}="
+          fi
 
-          if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASS" > /dev/null 2>&1; then
-            echo "::error::Failed to open release keystore. Verify ANDROID_KEYSTORE_BASE64 is valid base64 and the keystore password secret matches it."
+          if ! printf '%s' "$RAW_B64" | base64 -d > "$KEYSTORE_FILE" 2>/dev/null; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 could not be decoded as valid base64 (len=${#RAW_B64}). Re-encode your .jks file with 'base64 -w 0 release.jks' and update the secret."
             exit 1
           fi
 
+          KS_BYTES="$(wc -c < "$KEYSTORE_FILE" | tr -d '[:space:]')"
+          KS_MAGIC="$(od -An -tx1 -N4 "$KEYSTORE_FILE" | tr -d '[:space:]')"
+
+          # Try exact passwords first, then CR/LF-trimmed variants (never prints secret values)
+          PASS_OK=""
+          LAST_KEYTOOL_ERR=""
+          for CAND in \
+            "$SECRET_STORE_PASS" \
+            "$(printf '%s' "$SECRET_STORE_PASS" | tr -d '\r\n')" \
+            "$SECRET_KEY_PASS" \
+            "$(printf '%s' "$SECRET_KEY_PASS" | tr -d '\r\n')"
+          do
+            [ -z "$CAND" ] && continue
+            if ERR_OUT="$(keytool -list -keystore "$KEYSTORE_FILE" -storepass "$CAND" 2>&1)"; then
+              SECRET_STORE_PASS="$CAND"
+              PASS_OK="1"
+              break
+            fi
+            LAST_KEYTOOL_ERR="$(printf '%s' "$ERR_OUT" | tr '\r\n' ' ' | sed 's/  */ /g' | cut -c1-180)"
+          done
+
+          if [ -z "$PASS_OK" ]; then
+            # Also try JKS/PKCS12 explicitly in case auto-detection failed
+            for KSTYPE in PKCS12 JKS; do
+              if ERR_OUT="$(keytool -list -storetype "$KSTYPE" -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASS" 2>&1)"; then
+                PASS_OK="1"
+                break
+              fi
+              LAST_KEYTOOL_ERR="$(printf '%s' "$ERR_OUT" | tr '\r\n' ' ' | sed 's/  */ /g' | cut -c1-180)"
+            done
+          fi
+
+          if [ -z "$PASS_OK" ]; then
+            echo "::error::Failed to open release keystore (bytes=${KS_BYTES}, magic=0x${KS_MAGIC}): ${LAST_KEYTOOL_ERR:-unknown keytool error}. (Expected magic: 0xfeedfeed for JKS or starting with 0x3082 for PKCS12.)"
+            exit 1
+          fi
+
+          # Pick matching key password without mutating secrets
+          EFFECTIVE_KEY_PASS="${SECRET_KEY_PASS:-$SECRET_STORE_PASS}"
+          EFFECTIVE_KEY_PASS_TRIM="$(printf '%s' "$EFFECTIVE_KEY_PASS" | tr -d '\r\n')"
+          [ -n "$EFFECTIVE_KEY_PASS_TRIM" ] && EFFECTIVE_KEY_PASS="$EFFECTIVE_KEY_PASS_TRIM"
+
           RESOLVED_ALIAS=""
-          if [ -n "${SECRET_KEY_ALIAS:-}" ]; then
-            if ! keytool -list -alias "$SECRET_KEY_ALIAS" -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASS" > /dev/null 2>&1; then
+          CLEAN_ALIAS="$(printf '%s' "${SECRET_KEY_ALIAS:-}" | tr -d '\r\n')"
+          if [ -n "$CLEAN_ALIAS" ]; then
+            if ! keytool -list -alias "$CLEAN_ALIAS" -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASS" > /dev/null 2>&1; then
               echo "::error::Configured KEY_ALIAS secret was not found in the release keystore."
               exit 1
             fi
-            RESOLVED_ALIAS="$SECRET_KEY_ALIAS"
+            RESOLVED_ALIAS="$CLEAN_ALIAS"
           elif keytool -list -alias upload -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASS" > /dev/null 2>&1; then
             RESOLVED_ALIAS="upload"
           else
