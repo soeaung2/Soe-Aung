@@ -42,16 +42,18 @@ jobs:
       - name: Prepare Release Keystore and .env
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          SECRET_STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          SECRET_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASS" ]; then
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASS" ] && [ -n "$SECRET_KEY_ALIAS" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/release-upload.jks"
             echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/release-upload.jks" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=${SECRET_KEY_PASS:-$SECRET_STORE_PASS}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$SECRET_KEY_ALIAS" >> "$GITHUB_ENV"
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set. Using a temporary keystore — users cannot install future versions in-place without uninstalling until you configure a fixed ANDROID_KEYSTORE_BASE64 secret."
+            echo "::warning::One or more permanent Android signing secrets are missing. Using a temporary keystore; future updates may not install over this build."
             RAND_PASS="$(openssl rand -hex 16)"
             keytool -genkeypair -v \
               -keystore "$GITHUB_WORKSPACE/release-upload.jks" \
@@ -63,6 +65,7 @@ jobs:
             echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/release-upload.jks" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$RAND_PASS" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$RAND_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=upload" >> "$GITHUB_ENV"
           fi
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
