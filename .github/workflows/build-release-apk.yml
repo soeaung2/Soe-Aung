@@ -6,13 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       version_code:
-        description: 'Integer versionCode (increment for every update: 1, 2, 3...)'
+        description: 'Optional integer versionCode override (leave blank to auto-increment)'
         required: false
-        default: '1'
+        default: ''
       version_name:
-        description: 'Display versionName (e.g. 1.0, 1.1, 1.2)'
+        description: 'Optional display versionName override (leave blank for 1.0.<run>)'
         required: false
-        default: '1.0'
+        default: ''
 
 jobs:
   build-release-apk:
@@ -20,10 +20,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -37,50 +37,103 @@ jobs:
           fi
 
       - name: Setup Gradle caching
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Resolve Version Metadata
+        env:
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          VERSION_CODE="${INPUT_VERSION_CODE:-$RUN_NUMBER}"
+          VERSION_NAME="${INPUT_VERSION_NAME:-1.0.$RUN_NUMBER}"
+          if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$VERSION_CODE" -lt 1 ]; then
+            echo "::error::Invalid versionCode '$VERSION_CODE'. Must be a positive integer."
+            exit 1
+          fi
+          echo "APP_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "Resolved release version: $VERSION_NAME (versionCode=$VERSION_CODE)"
 
       - name: Prepare Release Keystore and .env
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          SECRET_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASS" ] && [ -n "$SECRET_KEY_ALIAS" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/release-upload.jks"
-            echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/release-upload.jks" >> "$GITHUB_ENV"
-            echo "STORE_PASSWORD=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=${SECRET_KEY_PASS:-$SECRET_STORE_PASS}" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=$SECRET_KEY_ALIAS" >> "$GITHUB_ENV"
-          else
-            echo "::warning::One or more permanent Android signing secrets are missing. Using a temporary keystore; future updates may not install over this build."
-            RAND_PASS="$(openssl rand -hex 16)"
-            keytool -genkeypair -v \
-              -keystore "$GITHUB_WORKSPACE/release-upload.jks" \
-              -storepass "$RAND_PASS" \
-              -alias upload \
-              -keypass "$RAND_PASS" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=NT Recap,OU=Mobile,O=NT Recap,C=MM"
-            echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/release-upload.jks" >> "$GITHUB_ENV"
-            echo "STORE_PASSWORD=$RAND_PASS" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=$RAND_PASS" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=upload" >> "$GITHUB_ENV"
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 secret. Refusing to fall back to a temporary keystore so installed apps can always be updated in-place."
+            exit 1
           fi
+          if [ -z "$SECRET_STORE_PASS" ]; then
+            echo "::error::Missing KEYSTORE_PASSWORD (or STORE_PASSWORD) secret. Refusing to fall back to a temporary keystore."
+            exit 1
+          fi
+
+          KEYSTORE_FILE="$GITHUB_WORKSPACE/release-upload.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"
+          EFFECTIVE_KEY_PASS="${SECRET_KEY_PASS:-$SECRET_STORE_PASS}"
+
+          if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASS" > /dev/null 2>&1; then
+            echo "::error::Failed to open release keystore. Verify ANDROID_KEYSTORE_BASE64 is valid base64 and KEYSTORE_PASSWORD/STORE_PASSWORD matches it."
+            exit 1
+          fi
+
+          if ! keytool -list -alias upload -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASS" > /dev/null 2>&1; then
+            TARGET_ALIAS="${SECRET_KEY_ALIAS:-}"
+            if [ -z "$TARGET_ALIAS" ]; then
+              TARGET_ALIAS="$(keytool -list -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASS" 2>/dev/null | awk -F',' '/PrivateKeyEntry/ {print $1; exit}')"
+            fi
+            if [ -z "$TARGET_ALIAS" ]; then
+              echo "::error::Release keystore does not contain alias 'upload' and no PrivateKeyEntry could be detected."
+              exit 1
+            fi
+            echo "Mapping keystore alias '$TARGET_ALIAS' to 'upload' in temporary CI copy (certificate unchanged)."
+            keytool -changealias \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass "$SECRET_STORE_PASS" \
+              -alias "$TARGET_ALIAS" \
+              -destalias upload \
+              -keypass "$EFFECTIVE_KEY_PASS"
+          fi
+
+          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$EFFECTIVE_KEY_PASS" >> "$GITHUB_ENV"
+
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
           fi
           chmod +x ./gradlew
 
       - name: Build Signed Release APK
-        env:
-          APP_VERSION_CODE: ${{ inputs.version_code || '1' }}
-          APP_VERSION_NAME: ${{ inputs.version_name || '1.0' }}
         run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
+      - name: Verify Signed APK for In-Place Updates
+        run: |
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $SDK_ROOT/build-tools"
+            exit 1
+          fi
+          CERT_INFO="$("$APKSIGNER" verify --print-certs "$APK_PATH")"
+          echo "$CERT_INFO"
+          CERT_SHA256="$(printf '%s\n' "$CERT_INFO" | awk -F': ' '/certificate SHA-256 digest/ {print $2; exit}')"
+          {
+            echo "### Release APK Verified"
+            echo "- **Version Name:** \`${APP_VERSION_NAME}\`"
+            echo "- **Version Code:** \`${APP_VERSION_CODE}\`"
+            echo "- **Signer SHA-256:** \`${CERT_SHA256:-unknown}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload Release APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
-          name: NT-Recap-release-apk-v${{ inputs.version_name || '1.0' }}
+          name: NT-Recap-release-apk-v${{ env.APP_VERSION_NAME }}-c${{ env.APP_VERSION_CODE }}
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

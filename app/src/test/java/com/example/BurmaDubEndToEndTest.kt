@@ -215,12 +215,69 @@ class BurmaDubEndToEndTest {
         }
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithTag("welcome_home_content").assertIsDisplayed()
+        composeRule.onNodeWithTag("welcome_guide_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("language_toggle_button").assertIsDisplayed()
         composeRule.onNodeWithTag("upload_video_button").assertIsDisplayed().assertTextContains("Upload Video")
         composeRule.onNodeWithTag("upload_video_dropzone").assertDoesNotExist()
         composeRule.onNodeWithTag("change_video_button").assertDoesNotExist()
         composeRule.onNodeWithTag("preview_play_pause").assertDoesNotExist()
         composeRule.onNodeWithTag("preview_timeline_slider").assertDoesNotExist()
         composeRule.onNodeWithTag("start_button").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp-xxhdpi")
+    fun `editor screen switches welcome copy and buttons between English and Myanmar`() {
+        var currentLang = com.example.data.AppLanguage.EN
+        composeRule.setContent {
+            val langState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(currentLang) }
+            BurmaDubTheme(darkTheme = false) {
+                EditorScreen(
+                    uiState = StudioUiState(selectedVideoUri = null, uiLanguage = langState.value),
+                    onVideoPicked = {},
+                    onSelectBottomTab = {},
+                    onCloseRightPanel = {},
+                    onUpdateSubtitle = {},
+                    onUpdateBlur = {},
+                    onUpdateBranding = {},
+                    onLogoPicked = {},
+                    onRemoveLogo = {},
+                    onMoveLogoDelta = { _, _ -> },
+                    onMoveWatermarkDelta = { _, _ -> },
+                    onSelectSttProvider = {},
+                    onSelectNaraVoice = {},
+                    onToggleNormalizeNumbers = {},
+                    onSaveGroqKey = {},
+                    onTestGroqConnection = {},
+                    onSaveAssemblyKey = {},
+                    onTestAssemblyConnection = {},
+                    onSaveNaraSettings = { _, _, _, _ -> },
+                    onTestNaraConnection = { _, _ -> },
+                    onTestNaraVoice = { _, _, _, _ -> },
+                    onReplayTestAudio = {},
+                    onSaveAllKeys = {},
+                    onOpenSettings = {},
+                    onStartClick = {},
+                    canStartCheck = { false to "Video required" },
+                    onSelectLanguage = {
+                        currentLang = it
+                        langState.value = it
+                    },
+                    onClearToast = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("upload_video_button").assertTextContains("Upload Video")
+        composeRule.onNodeWithTag("start_button").assertTextContains("Start")
+
+        composeRule.onNodeWithTag("language_toggle_button").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(com.example.data.AppLanguage.MY, currentLang)
+        composeRule.onNodeWithTag("upload_video_button").assertTextContains("ဗီဒီယိုတင်မည်")
+        composeRule.onNodeWithTag("start_button").assertTextContains("စတင်မည်")
     }
 
     @Test
@@ -1377,5 +1434,120 @@ class BurmaDubEndToEndTest {
         } finally {
             server.stop(0)
         }
+    }
+
+    @Test
+    fun `GeminiTranscriber parses structured JSON segments with time offsets and allows STT without API key or billing`() {
+        val rawJson = """
+            {
+              "segments": [
+                {"start_ms": 200, "end_ms": 2100, "speaker": "Speaker A", "language": "en", "text": "Wait, don't open that door!"},
+                {"start_ms": 2400, "end_ms": 4800, "speaker": "Speaker B", "language": "en", "text": "It's already too late."}
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = com.example.data.GeminiTranscriber.parseGeminiTranscriptJson(
+            jsonString = rawJson,
+            timeOffsetMs = 10_000L,
+            defaultDurationMs = 10_000L
+        )
+        assertEquals(2, parsed.size)
+        assertEquals(10_200L, parsed[0].startMs)
+        assertEquals(12_100L, parsed[0].endMs)
+        assertEquals("Speaker A", parsed[0].speaker)
+        assertEquals("en", parsed[0].detectedLanguage)
+        assertEquals("Wait, don't open that door!", parsed[0].originalText)
+
+        assertEquals(12_400L, parsed[1].startMs)
+        assertEquals(14_800L, parsed[1].endMs)
+
+        val geminiConfig = ApiKeysConfig(
+            groqApiKey = "gsk_translate_only",
+            assemblyAiApiKey = "",
+            sttProvider = SttProvider.GEMINI_AI
+        )
+        assertTrue("Gemini AI STT must not require AssemblyAI or Gemini API key", geminiConfig.hasRequiredKeys())
+    }
+
+    @Test
+    fun `GeminiTranslator parses structured Burmese JSON, marketing JSON, and allows zero-key mode with Gemini STT`() {
+        val rawTranslationJson = """
+            {
+              "story_context": {
+                "setting_and_time": "Modern hospital hallway",
+                "genre_and_mood": "Emotional family drama"
+              },
+              "translations": [
+                {
+                  "index": 3,
+                  "speaker_gender": "male",
+                  "emotion": "pleading",
+                  "intensity": 0.88,
+                  "burmese": "နေပါဦး ကျွန်တော့်ကို ရှင်းပြခွင့်ပေးပါ။",
+                  "tts_text": "နေပါဦး... ကျွန်တော့်ကို ရှင်းပြခွင့်ပေးပါ!"
+                },
+                {
+                  "index": 4,
+                  "speaker_gender": "female",
+                  "emotion": "sad",
+                  "intensity": 0.72,
+                  "burmese": "အခုမှတော့ နောက်ကျသွားပါပြီရှင်။",
+                  "tts_text": "အခုမှတော့... နောက်ကျသွားပါပြီရှင်..."
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val items = com.example.data.GeminiTranslator.parseGeminiTranslationJson(rawTranslationJson)
+        assertEquals(2, items.size)
+        assertEquals(3, items[0].index)
+        assertEquals("male", items[0].speakerGender)
+        assertEquals(com.example.data.VoiceEmotion.PLEADING, items[0].emotion)
+        assertEquals(0.88f, items[0].intensity, 0.01f)
+        assertEquals("နေပါဦး ကျွန်တော့်ကို ရှင်းပြခွင့်ပေးပါ။", items[0].burmese)
+        assertEquals("နေပါဦး... ကျွန်တော့်ကို ရှင်းပြခွင့်ပေးပါ!", items[0].ttsText)
+        assertEquals(4, items[1].index)
+        assertEquals(com.example.data.VoiceEmotion.SAD, items[1].emotion)
+
+        val marketingJson = """
+            {
+              "best_scene_ms": 999999,
+              "thumbnail_caption": "နောက်ဆုံးအချိန်မှ သိလိုက်ရတဲ့ အမှန်တရား",
+              "tiktok_hashtags": "#NTRecap #MyanmarMovieRecap #fyp"
+            }
+        """.trimIndent()
+        val marketing = com.example.data.GeminiTranslator.parseGeminiStoryMarketingJson(
+            jsonString = marketingJson,
+            videoDurationMs = 30_000L,
+            fallbackSceneMs = 10_000L,
+            fallbackCaption = "fallback",
+            fallbackTags = "#fallback"
+        )
+        assertEquals(29_600L, marketing.bestSceneMs)
+        assertEquals("နောက်ဆုံးအချိန်မှ သိလိုက်ရတဲ့ အမှန်တရား", marketing.thumbnailCaption)
+        assertEquals("#NTRecap #MyanmarMovieRecap #fyp", marketing.hashtags)
+
+        val zeroKeyGeminiConfig = ApiKeysConfig(
+            groqApiKey = "",
+            assemblyAiApiKey = "",
+            sttProvider = SttProvider.GEMINI_AI,
+            translationProvider = com.example.data.TranslationProvider.GEMINI_AI
+        )
+        assertTrue(
+            "Both Gemini AI STT and Translate must require zero Groq/AssemblyAI/Gemini API keys",
+            zeroKeyGeminiConfig.hasRequiredKeys()
+        )
+
+        val groqTranslateMissingKey = ApiKeysConfig(
+            groqApiKey = "",
+            assemblyAiApiKey = "",
+            sttProvider = SttProvider.GEMINI_AI,
+            translationProvider = com.example.data.TranslationProvider.GROQ
+        )
+        assertFalse(
+            "Groq translation mode must still require Groq API key",
+            groqTranslateMissingKey.hasRequiredKeys()
+        )
     }
 }

@@ -24,7 +24,9 @@ class ApiKeyRepository(private val context: Context) {
         val NARA_HF_TOKEN = stringPreferencesKey("nara_hf_token")
         val NARA_NORMALIZE_NUMBERS = booleanPreferencesKey("nara_normalize_numbers")
         val STT_PROVIDER = stringPreferencesKey("stt_provider")
+        val TRANSLATION_PROVIDER = stringPreferencesKey("translation_provider")
         val NARA_VOICE = stringPreferencesKey("nara_voice")
+        val UI_LANGUAGE = stringPreferencesKey("ui_language")
 
         val SUB_TEXT_COLOR = intPreferencesKey("sub_text_color")
         val SUB_OUTLINE_COLOR = intPreferencesKey("sub_outline_color")
@@ -62,6 +64,9 @@ class ApiKeyRepository(private val context: Context) {
             sttProvider = prefs[Keys.STT_PROVIDER]?.let { name ->
                 SttProvider.entries.firstOrNull { it.name == name }
             } ?: SttProvider.ASSEMBLY_AI,
+            translationProvider = prefs[Keys.TRANSLATION_PROVIDER]?.let { name ->
+                TranslationProvider.entries.firstOrNull { it.name == name }
+            } ?: TranslationProvider.GROQ,
             naraVoice = prefs[Keys.NARA_VOICE]?.let { id ->
                 NaraVoice.entries.firstOrNull { it.voiceId == id }
             } ?: NaraVoice.SHOON
@@ -78,6 +83,7 @@ class ApiKeyRepository(private val context: Context) {
             prefs[Keys.NARA_HF_TOKEN] = config.naraHfToken.trim()
             prefs[Keys.NARA_NORMALIZE_NUMBERS] = config.naraNormalizeNumbers
             prefs[Keys.STT_PROVIDER] = config.sttProvider.name
+            prefs[Keys.TRANSLATION_PROVIDER] = config.translationProvider.name
             prefs[Keys.NARA_VOICE] = config.naraVoice.voiceId
         }
     }
@@ -166,6 +172,18 @@ class ApiKeyRepository(private val context: Context) {
     suspend fun saveWatermarkText(text: String) {
         context.studioDataStore.edit { prefs ->
             prefs[Keys.WATERMARK_TEXT] = text
+        }
+    }
+
+    val uiLanguageFlow: Flow<AppLanguage> = context.studioDataStore.data.map { prefs ->
+        prefs[Keys.UI_LANGUAGE]?.let { code ->
+            AppLanguage.entries.firstOrNull { it.name == code || it.code == code }
+        } ?: AppLanguage.EN
+    }
+
+    suspend fun saveUiLanguage(language: AppLanguage) {
+        context.studioDataStore.edit { prefs ->
+            prefs[Keys.UI_LANGUAGE] = language.name
         }
     }
 }

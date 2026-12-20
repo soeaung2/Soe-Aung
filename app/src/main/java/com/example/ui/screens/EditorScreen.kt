@@ -65,6 +65,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,9 +76,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ApiKeysConfig
+import com.example.data.AppLanguage
 import com.example.data.BlurMaskConfig
 import com.example.data.BrandingConfig
 import com.example.data.EditorBottomTab
@@ -85,12 +88,16 @@ import com.example.data.EditorToolTab
 import com.example.data.NaraVoice
 import com.example.data.SttProvider
 import com.example.data.SubtitleStyleConfig
+import com.example.data.TranslationProvider
+import com.example.ui.StudioStrings
 import com.example.ui.StudioUiState
 import com.example.ui.components.ApiSettingsCardsColumn
+import com.example.ui.components.EditorWelcomeContent
 import com.example.ui.components.SubtitleSettingsSection
 import com.example.ui.components.VideoPreview9x16
 import com.example.ui.components.VoiceSettingsSection
 import com.example.ui.components.WatermarkSettingsSection
+import com.example.ui.studioStrings
 import com.example.ui.theme.CardBorderBlue
 import com.example.ui.theme.DarkNavy
 import com.example.ui.theme.LightBlue
@@ -116,6 +123,7 @@ fun EditorScreen(
     onMoveLogoDelta: (Float, Float) -> Unit = { _, _ -> },
     onMoveWatermarkDelta: (Float, Float) -> Unit,
     onSelectSttProvider: (SttProvider) -> Unit,
+    onSelectTranslationProvider: (TranslationProvider) -> Unit = {},
     onSelectNaraVoice: (NaraVoice) -> Unit,
     onToggleNormalizeNumbers: (Boolean) -> Unit,
     onSaveGroqKey: (String) -> Unit,
@@ -132,8 +140,10 @@ fun EditorScreen(
     onOpenSettings: () -> Unit,
     onStartClick: () -> Unit,
     canStartCheck: () -> Pair<Boolean, String?>,
+    onSelectLanguage: (AppLanguage) -> Unit = {},
     onClearToast: () -> Unit
 ) {
+    val strings = remember(uiState.uiLanguage) { studioStrings(uiState.uiLanguage) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var isPreviewExpanded by remember { mutableStateOf(false) }
@@ -187,7 +197,7 @@ fun EditorScreen(
                                 modifier = Modifier.testTag("brand_title")
                             )
                             Text(
-                                text = "Auto Burmese Video Studio",
+                                text = strings.brandSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MutedGray,
                                 maxLines = 1,
@@ -197,19 +207,41 @@ fun EditorScreen(
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
+                            Surface(
+                                onClick = {
+                                    val next = if (uiState.uiLanguage == AppLanguage.EN) AppLanguage.MY else AppLanguage.EN
+                                    onSelectLanguage(next)
+                                },
+                                shape = RoundedCornerShape(99.dp),
+                                color = SoftSkyBlue,
+                                border = BorderStroke(1.dp, CardBorderBlue),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("language_toggle_button")
+                            ) {
+                                Text(
+                                    text = if (uiState.uiLanguage == AppLanguage.EN) "မြန်မာ" else "EN",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = DarkNavy,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
+                            }
                             Surface(
                                 onClick = onOpenSettings,
                                 shape = RoundedCornerShape(99.dp),
                                 color = if (uiState.apiKeys.hasRequiredKeys()) SoftGreenBg else SoftSkyBlue,
-                                modifier = Modifier.testTag("api_status_badge")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("api_status_badge")
                             ) {
                                 Text(
-                                    text = if (uiState.apiKeys.hasRequiredKeys()) "Ready" else "Setup",
+                                    text = if (uiState.apiKeys.hasRequiredKeys()) strings.statusReady else strings.statusSetup,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (uiState.apiKeys.hasRequiredKeys()) SoftGreenText else SoftBlue,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                 )
                             }
                             IconButton(
@@ -218,7 +250,7 @@ fun EditorScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Settings,
-                                    contentDescription = "Settings",
+                                    contentDescription = strings.settingsLabel,
                                     tint = DarkNavy
                                 )
                             }
@@ -264,12 +296,12 @@ fun EditorScreen(
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) selectedIcon else unselectedIcon,
-                                        contentDescription = tab.label
+                                        contentDescription = strings.tabLabel(tab)
                                     )
                                 },
                                 label = {
                                     Text(
-                                        text = tab.label,
+                                        text = strings.tabLabel(tab),
                                         style = MaterialTheme.typography.labelSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -346,25 +378,38 @@ fun EditorScreen(
                             Alignment.Center
                         }
                     ) {
-                        VideoPreview9x16(
-                            videoUri = uiState.selectedVideoUri,
-                            videoDurationMs = uiState.videoDurationMs,
-                            subtitleStyle = uiState.subtitleStyle,
-                            blurMask = uiState.blurMask,
-                            branding = uiState.branding,
-                            activeBottomTab = if (uiState.isRightPanelOpen) uiState.activeBottomTab else EditorBottomTab.SUBTITLES,
-                            highlightBlurFrame = uiState.isRightPanelOpen && uiState.activeToolTab == EditorToolTab.ORIGINAL_BLUR,
-                            isExpanded = isPreviewExpanded,
-                            onToggleExpand = { isPreviewExpanded = !isPreviewExpanded },
-                            onPickVideoClick = {
-                                videoPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                                )
-                            },
-                            onMoveLogoDelta = onMoveLogoDelta,
-                            onMoveWatermarkDelta = onMoveWatermarkDelta,
-                            maxPreviewHeight = heroPreviewHeight
-                        )
+                        if (uiState.selectedVideoUri == null) {
+                            EditorWelcomeContent(
+                                strings = strings,
+                                compactMode = uiState.isRightPanelOpen && !isWideScreen,
+                                onPickVideoClick = {
+                                    videoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                    )
+                                },
+                                onOpenVoiceTab = { onSelectBottomTab(EditorBottomTab.VOICE) }
+                            )
+                        } else {
+                            VideoPreview9x16(
+                                videoUri = uiState.selectedVideoUri,
+                                videoDurationMs = uiState.videoDurationMs,
+                                subtitleStyle = uiState.subtitleStyle,
+                                blurMask = uiState.blurMask,
+                                branding = uiState.branding,
+                                activeBottomTab = if (uiState.isRightPanelOpen) uiState.activeBottomTab else EditorBottomTab.SUBTITLES,
+                                highlightBlurFrame = uiState.isRightPanelOpen && uiState.activeToolTab == EditorToolTab.ORIGINAL_BLUR,
+                                isExpanded = isPreviewExpanded,
+                                onToggleExpand = { isPreviewExpanded = !isPreviewExpanded },
+                                onPickVideoClick = {
+                                    videoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                    )
+                                },
+                                onMoveLogoDelta = onMoveLogoDelta,
+                                onMoveWatermarkDelta = onMoveWatermarkDelta,
+                                maxPreviewHeight = heroPreviewHeight
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
@@ -372,6 +417,7 @@ fun EditorScreen(
                     // Avoid duplicating Upload Video when empty; show Change + Start once a video is loaded.
                     if (uiState.selectedVideoUri == null) {
                         StartActionButton(
+                            strings = strings,
                             modifier = Modifier.fillMaxWidth(),
                             canStartCheck = canStartCheck,
                             uiState = uiState,
@@ -386,6 +432,7 @@ fun EditorScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             StartActionButton(
+                                strings = strings,
                                 modifier = Modifier.fillMaxWidth(),
                                 canStartCheck = canStartCheck,
                                 uiState = uiState,
@@ -395,6 +442,7 @@ fun EditorScreen(
                                 onMissingKeys = { onSelectBottomTab(EditorBottomTab.API_KEYS) }
                             )
                             UploadVideoButton(
+                                strings = strings,
                                 hasVideo = true,
                                 compact = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -412,6 +460,7 @@ fun EditorScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             UploadVideoButton(
+                                strings = strings,
                                 hasVideo = true,
                                 compact = false,
                                 modifier = Modifier.weight(0.46f),
@@ -422,6 +471,7 @@ fun EditorScreen(
                                 }
                             )
                             StartActionButton(
+                                strings = strings,
                                 modifier = Modifier.weight(0.54f),
                                 canStartCheck = canStartCheck,
                                 uiState = uiState,
@@ -479,7 +529,7 @@ fun EditorScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = uiState.activeBottomTab.label,
+                                        text = strings.tabLabel(uiState.activeBottomTab),
                                         style = MaterialTheme.typography.titleSmall,
                                         color = DarkNavy,
                                         maxLines = 1,
@@ -492,7 +542,7 @@ fun EditorScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Close Panel",
+                                        contentDescription = strings.closePanel,
                                         tint = MutedGray,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -523,8 +573,10 @@ fun EditorScreen(
                                             apiKeys = uiState.apiKeys,
                                             naraDiagnostics = uiState.naraDiagnostics,
                                             onSelectSttProvider = onSelectSttProvider,
+                                            onSelectTranslationProvider = onSelectTranslationProvider,
                                             onSelectNaraVoice = onSelectNaraVoice,
                                             onToggleNormalizeNumbers = onToggleNormalizeNumbers,
+                                            strings = strings,
                                             onTestNaraVoice = {
                                                 onTestNaraVoice(
                                                     uiState.apiKeys.naraGradioUrl,
@@ -564,7 +616,7 @@ fun EditorScreen(
                                             onReplayTestAudio = onReplayTestAudio,
                                             onSaveAll = onSaveAllKeys,
                                             showSaveAllButton = true,
-                                            saveAllLabel = "Save All"
+                                            saveAllLabel = strings.saveAll
                                         )
                                     }
                                 }
@@ -580,6 +632,7 @@ fun EditorScreen(
 
 @Composable
 private fun UploadVideoButton(
+    strings: StudioStrings,
     hasVideo: Boolean,
     compact: Boolean,
     modifier: Modifier = Modifier,
@@ -603,10 +656,10 @@ private fun UploadVideoButton(
         Spacer(modifier = Modifier.width(5.dp))
         Text(
             text = when {
-                !hasVideo && compact -> "Upload"
-                !hasVideo -> "Video Upload"
-                compact -> "Change"
-                else -> "Change Video"
+                !hasVideo && compact -> strings.uploadShort
+                !hasVideo -> strings.uploadVideo
+                compact -> strings.changeShort
+                else -> strings.changeVideo
             },
             style = MaterialTheme.typography.labelLarge,
             color = DarkNavy,
@@ -618,6 +671,7 @@ private fun UploadVideoButton(
 
 @Composable
 private fun StartActionButton(
+    strings: StudioStrings,
     modifier: Modifier = Modifier,
     canStartCheck: () -> Pair<Boolean, String?>,
     uiState: StudioUiState,
@@ -633,7 +687,7 @@ private fun StartActionButton(
                 onStartClick()
             } else {
                 scope.launch {
-                    snackbarHostState.showSnackbar(reason ?: "စစ်ဆေးပါ")
+                    snackbarHostState.showSnackbar(reason ?: strings.fallbackCheckMessage)
                 }
                 if (uiState.selectedVideoUri != null && !uiState.apiKeys.hasRequiredKeys()) {
                     onMissingKeys()
@@ -653,7 +707,7 @@ private fun StartActionButton(
         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(19.dp))
         Spacer(modifier = Modifier.width(5.dp))
         Text(
-            text = "Start",
+            text = strings.start,
             style = MaterialTheme.typography.labelLarge,
             color = PureWhite,
             maxLines = 1

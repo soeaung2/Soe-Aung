@@ -66,6 +66,8 @@ import com.example.data.NaraTtsDiagnosticsState
 import com.example.data.NaraVoice
 import com.example.data.SttProvider
 import com.example.data.SubtitleStyleConfig
+import com.example.data.TranslationProvider
+import com.example.ui.StudioStrings
 import com.example.ui.theme.CardBorderBlue
 import com.example.ui.theme.DarkNavy
 import com.example.ui.theme.LightBlue
@@ -281,10 +283,12 @@ fun VoiceSettingsSection(
     apiKeys: ApiKeysConfig,
     naraDiagnostics: NaraTtsDiagnosticsState,
     onSelectSttProvider: (SttProvider) -> Unit,
+    onSelectTranslationProvider: (TranslationProvider) -> Unit = {},
     onSelectNaraVoice: (NaraVoice) -> Unit,
     onToggleNormalizeNumbers: (Boolean) -> Unit,
     onTestNaraVoice: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    strings: StudioStrings? = null
 ) {
     Surface(
         modifier = modifier
@@ -311,7 +315,11 @@ fun VoiceSettingsSection(
                 ) {
                     Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = SoftBlue, modifier = Modifier.size(16.dp))
                     Text(
-                        text = if (isCompact) "Voice & STT" else "Voice & Transcribe",
+                        text = if (isCompact) {
+                            strings?.voicePanelHeaderCompact ?: "Voice & STT"
+                        } else {
+                            strings?.voicePanelHeader ?: "Voice & Transcribe"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = DarkNavy,
                         maxLines = 1,
@@ -388,8 +396,95 @@ fun VoiceSettingsSection(
                     }
                 }
 
+                if (apiKeys.sttProvider == SttProvider.GEMINI_AI) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SoftSkyBlue,
+                        border = BorderStroke(1.dp, CardBorderBlue),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("gemini_free_stt_badge")
+                    ) {
+                        Text(
+                            text = strings?.geminiSttBadge ?: "Gemini AI Transcribe • API Key နဲ့ Billing ချိတ်ရန် မလိုပါ",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SoftBlue,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
                 Text(
-                    text = if (isCompact) "Nara Burmese Voice" else "Nara Mini V1 Burmese Voice",
+                    text = if (isCompact) {
+                        strings?.translateHeaderCompact ?: "Translate AI"
+                    } else {
+                        strings?.translateHeader ?: "Burmese Translate AI"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = DarkNavy,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TranslationProvider.entries.forEach { provider ->
+                        FilterChip(
+                            selected = apiKeys.translationProvider == provider,
+                            onClick = { onSelectTranslationProvider(provider) },
+                            label = {
+                                Text(
+                                    provider.displayName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = LightBlue,
+                                selectedLabelColor = DarkNavy,
+                                containerColor = PureWhite,
+                                labelColor = MutedGray
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = apiKeys.translationProvider == provider,
+                                borderColor = LightBorderGray,
+                                selectedBorderColor = SoftBlue
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("translate_provider_chip_${provider.name}")
+                        )
+                    }
+                }
+
+                if (apiKeys.translationProvider == TranslationProvider.GEMINI_AI) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SoftSkyBlue,
+                        border = BorderStroke(1.dp, CardBorderBlue),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("gemini_free_translate_badge")
+                    ) {
+                        Text(
+                            text = strings?.geminiTranslateBadge ?: "Gemini AI Translate • API Key နဲ့ Billing ချိတ်ရန် မလိုပါ",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SoftBlue,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = if (isCompact) {
+                        strings?.naraVoiceHeaderCompact ?: "Nara Burmese Voice"
+                    } else {
+                        strings?.naraVoiceHeader ?: "Nara Mini V1 Burmese Voice"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = DarkNavy,
                     maxLines = 1,

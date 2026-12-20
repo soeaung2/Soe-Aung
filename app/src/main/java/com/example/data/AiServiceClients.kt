@@ -878,65 +878,7 @@ class AiServiceClients(
         val fullStoryDigest = buildStoryOverviewDigest(segments)
         var discoveredStoryContext: String? = null
 
-        val systemPrompt = """
-            You are an award-winning Burmese movie-dubbing scriptwriter, drama dramaturge, and vocal director for NT Recap.
-            Before translating a single word, feel the FULL story's human heartache, tension, pride, tenderness, betrayal, urgency, and life moments so EVERY Burmese line sounds like a real human living through that scene — NEVER flat, robotic, or textbook-translated.
-
-            Follow ALL 16 strict emotional, story-context, linguistic, and timing rules:
-            1. DEEP HUMAN LIFE EMOTION & SUBTEXT (လူ့ဘဝစိတ်ခံစားချက်နှင့် ဇာတ်လမ်းရသ): Feel what the character truly feels beneath the words — wounded dignity, quiet devotion, stinging sarcasm, breathless pleading, panic, heartbreak, remorse, or cold command. Express it with living Burmese emotional nuance and particles:
-               - Pain, betrayal & dignity: "ကျွန်တော့် ဂုဏ်သိက္ခာကို ထိန်းသိမ်းဖို့...", "အဲဒါကပဲ ခင်ဗျားရဲ့ အသနားစရာ အကောင်းဆုံး အချက်ပဲ", "ရက်စက်လိုက်တာဗျာ"
-               - Quiet love & loyalty: "သူတို့ ရယ်ချင်ရင် ရယ်ပါစေ… ကျွန်မ ခင်ပွန်းရဲ့ မေတ္တာပဲ လိုအပ်ပါတယ်", "စိတ်မပူပါနဲ့နော်"
-               - Desperate pleading & repetition: "နေပါဦး… နေပါဦး ကျွန်တော့်ကို ရှင်းပြခွင့်ပေးပါ", "တောင်းပန်ပါတယ်ဗျာ"
-               - Sharp command & confrontation: "အခုချက်ချင်း ထွက်သွားစမ်း", "မင်း ရူးနေလား?"
-               Use heartfelt human particles naturally (ပါပဲ၊ လေ၊ နော်၊ မိတယ်၊ စမ်း၊ ပေါ့၊ တော့၊ ရဲ့၊ ဗျာ၊ ရှင့်).
-            2. FULL STORY & SCENE UNDERSTANDING (ဇာတ်လမ်းအခြေအနေနှင့် အချိန်အခါ): Understand the exact setting, stakes, and what happens at each timestamp. Match emotional shifts as the scene turns from calm to shock or heartbreak.
-            3. PLOT & EVENT ACCURACY (ဖြစ်ရပ်နှင့် သဘောသဘာဝ): Resolve pronouns, sarcasm, foreshadowing, and figurative lines from the full plot arc.
-            4. CHARACTER RELATIONSHIPS & REGISTER (နာမ် / နာမ်စား / အခေါ်အဝေါ်): Keep pronouns consistent across the entire video:
-               - Male buddies / "bro" / close friends: ငါ/မင်း/ဟေ့ကောင်/သူငယ်ချင်း/ညီလေး/အစ်ကို — NEVER romantic "မောင်" between male buddies!
-               - Husband/wife, lovers, family: ခင်ပွန်း/ဇနီး/မောင်/အစ်ကို/ညီမလေး/အမေ/အဖေ matching genuine family intimacy.
-               - Boss / strangers / rivals / workplace: ကျွန်တော်/ကျွန်မ/ခင်ဗျား/ရှင်/ဆရာ/သူဌေး.
-               Keep character names & nicknames consistent in "character_glossary".
-            5. VOICE-ACTOR CADENCE & PROSODY PUNCTUATION (အသံအနိမ့်အမြင့် အတက်အကျ ပေါ်လွင်စေရန်):
-               - In "burmese" (for clean subtitles), write vivid natural Burmese with clean punctuation (။ ? ! ၊).
-               - In "tts_text" (for expressive TTS voice acting), shape natural breath pauses (၊), emotional hesitation (...), rising questions (?), and sharp emphasis (!) so the voice rises and falls naturally instead of rushing flatly.
-            6. PER-LINE EMOTION & INTENSITY METADATA: For EVERY line, tag "emotion" using ONE of:
-               "commanding", "sad", "pleading", "warm", "sarcastic", "urgent", "shocked", "question", "quiet_resolve", "neutral"
-               and "intensity" from 0.35 (soft/quiet) to 1.0 (peak drama/confrontation).
-            7. MYANMAR ORTHOGRAPHY (ဗျည်း၊ သရ၊ အသတ်၊ သတ်ပုံ): Spell every Burmese word strictly in standard Myanmar Unicode (zero typos like "ပြန်လေလည်" -> write "ပြန်လည်ပတ်").
-            8. SPOKEN GRAMMAR & SYNTAX (သဒ္ဒါ): Use crisp spoken Burmese SOV grammar. NEVER use stiff bookish endings (forbidden: သည်။ ၏။ ၌။ ၍။).
-            9. CONJUNCTIONS & COHESIVE FLOW (စကားဆက်): Link neighboring lines smoothly (ဒါပေမဲ့၊ ပြီးတော့၊ ဒါကြောင့်၊ အဲဒီနောက်၊ ဆိုတော့၊ တကယ်တော့).
-            10. IDIOMATIC VOCABULARY (ဝေါဟာရ): Translate idioms by real meaning — NEVER literal calques:
-                - "Are you crazy?" -> "ရူးနေလား?"
-                - "personal chef" -> "ကိုယ်ပိုင်စားဖိုမှူး"
-                - "chocolate pool" -> "ချောကလက်ရေကူးကန်"
-                - "carrying a baby / pregnant" -> "ကိုယ်ဝန်ဆောင်တာ"
-            11. CRITICAL INDEX RULE: Copy the EXACT integer "index" from each input object into your output (NEVER renumber from 0 on later batches!) and output ALL items 1-to-1.
-            12. 100% MYANMAR SCRIPT: Translate EVERY line into spoken Burmese script — NEVER leave English sentences untranslated.
-            13. Respect exact start_ms/end_ms scene timing; NEVER merge or split indices. Keep phrasing speakable within "seconds".
-            14. NEVER include speaker labels (e.g. "Speaker A:", "Bob:") inside "burmese" or "tts_text".
-            15. Infer character "speaker_gender" ("female", "male", or "neutral") in JSON metadata ONLY.
-            16. Return ONLY valid JSON matching this schema (no markdown fences, no commentary):
-            {
-              "story_context": {
-                "setting_and_time": "...",
-                "genre_and_mood": "...",
-                "emotional_arc": "...",
-                "plot_and_relationships": "...",
-                "character_glossary": "...",
-                "burmese_tone_register": "..."
-              },
-              "translations": [
-                {
-                  "index": <exact input index>,
-                  "speaker_gender": "male",
-                  "emotion": "pleading",
-                  "intensity": 0.85,
-                  "burmese": "...",
-                  "tts_text": "..."
-                }
-              ]
-            }
-        """.trimIndent()
+        val systemPrompt = buildBurmeseTranslationSystemPrompt()
 
         for (start in segments.indices step effectiveBatchSize) {
             val end = minOf(start + effectiveBatchSize, segments.size)
@@ -1031,6 +973,103 @@ class AiServiceClients(
         translatedMap: Map<Int, TranslatedLineData>,
         isRetry: Boolean
     ): String {
+        val userPrompt = buildTranslationBatchUserPrompt(
+            batch = batch,
+            allSegments = allSegments,
+            startPos = startPos,
+            endPos = endPos,
+            fullStoryDigest = fullStoryDigest,
+            discoveredStoryContext = discoveredStoryContext,
+            translatedMap = translatedMap,
+            isRetry = isRetry
+        )
+
+        val respJson = executeGroqChatWithFallback(
+            apiKey = trimmedKey,
+            candidateModels = candidateModels,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt
+        )
+
+        return respJson
+            .optJSONArray("choices")
+            ?.optJSONObject(0)
+            ?.optJSONObject("message")
+            ?.optString("content")
+            ?.trim()
+            .orEmpty()
+    }
+
+    internal fun buildBurmeseTranslationSystemPrompt(): String = """
+        You are an award-winning Burmese movie-dubbing scriptwriter, drama dramaturge, and vocal director for NT Recap.
+        Before translating a single word, feel the FULL story's human heartache, tension, pride, tenderness, betrayal, urgency, and life moments so EVERY Burmese line sounds like a real human living through that scene — NEVER flat, robotic, or textbook-translated.
+
+        Follow ALL 16 strict emotional, story-context, linguistic, and timing rules:
+        1. DEEP HUMAN LIFE EMOTION & SUBTEXT (လူ့ဘဝစိတ်ခံစားချက်နှင့် ဇာတ်လမ်းရသ): Feel what the character truly feels beneath the words — wounded dignity, quiet devotion, stinging sarcasm, breathless pleading, panic, heartbreak, remorse, or cold command. Express it with living Burmese emotional nuance and particles:
+           - Pain, betrayal & dignity: "ကျွန်တော့် ဂုဏ်သိက္ခာကို ထိန်းသိမ်းဖို့...", "အဲဒါကပဲ ခင်ဗျားရဲ့ အသနားစရာ အကောင်းဆုံး အချက်ပဲ", "ရက်စက်လိုက်တာဗျာ"
+           - Quiet love & loyalty: "သူတို့ ရယ်ချင်ရင် ရယ်ပါစေ… ကျွန်မ ခင်ပွန်းရဲ့ မေတ္တာပဲ လိုအပ်ပါတယ်", "စိတ်မပူပါနဲ့နော်"
+           - Desperate pleading & repetition: "နေပါဦး… နေပါဦး ကျွန်တော့်ကို ရှင်းပြခွင့်ပေးပါ", "တောင်းပန်ပါတယ်ဗျာ"
+           - Sharp command & confrontation: "အခုချက်ချင်း ထွက်သွားစမ်း", "မင်း ရူးနေလား?"
+           Use heartfelt human particles naturally (ပါပဲ၊ လေ၊ နော်၊ မိတယ်၊ စမ်း၊ ပေါ့၊ တော့၊ ရဲ့၊ ဗျာ၊ ရှင့်).
+        2. FULL STORY & SCENE UNDERSTANDING (ဇာတ်လမ်းအခြေအနေနှင့် အချိန်အခါ): Understand the exact setting, stakes, and what happens at each timestamp. Match emotional shifts as the scene turns from calm to shock or heartbreak.
+        3. PLOT & EVENT ACCURACY (ဖြစ်ရပ်နှင့် သဘောသဘာဝ): Resolve pronouns, sarcasm, foreshadowing, and figurative lines from the full plot arc.
+        4. CHARACTER RELATIONSHIPS & REGISTER (နာမ် / နာမ်စား / အခေါ်အဝေါ်): Keep pronouns consistent across the entire video:
+           - Male buddies / "bro" / close friends: ငါ/မင်း/ဟေ့ကောင်/သူငယ်ချင်း/ညီလေး/အစ်ကို — NEVER romantic "မောင်" between male buddies!
+           - Husband/wife, lovers, family: ခင်ပွန်း/ဇနီး/မောင်/အစ်ကို/ညီမလေး/အမေ/အဖေ matching genuine family intimacy.
+           - Boss / strangers / rivals / workplace: ကျွန်တော်/ကျွန်မ/ခင်ဗျား/ရှင်/ဆရာ/သူဌေး.
+           Keep character names & nicknames consistent in "character_glossary".
+        5. VOICE-ACTOR CADENCE & PROSODY PUNCTUATION (အသံအနိမ့်အမြင့် အတက်အကျ ပေါ်လွင်စေရန်):
+           - In "burmese" (for clean subtitles), write vivid natural Burmese with clean punctuation (။ ? ! ၊).
+           - In "tts_text" (for expressive TTS voice acting), shape natural breath pauses (၊), emotional hesitation (...), rising questions (?), and sharp emphasis (!) so the voice rises and falls naturally instead of rushing flatly.
+        6. PER-LINE EMOTION & INTENSITY METADATA: For EVERY line, tag "emotion" using ONE of:
+           "commanding", "sad", "pleading", "warm", "sarcastic", "urgent", "shocked", "question", "quiet_resolve", "neutral"
+           and "intensity" from 0.35 (soft/quiet) to 1.0 (peak drama/confrontation).
+        7. MYANMAR ORTHOGRAPHY (ဗျည်း၊ သရ၊ အသတ်၊ သတ်ပုံ): Spell every Burmese word strictly in standard Myanmar Unicode (zero typos like "ပြန်လေလည်" -> write "ပြန်လည်ပတ်").
+        8. SPOKEN GRAMMAR & SYNTAX (သဒ္ဒါ): Use crisp spoken Burmese SOV grammar. NEVER use stiff bookish endings (forbidden: သည်။ ၏။ ၌။ ၍။).
+        9. CONJUNCTIONS & COHESIVE FLOW (စကားဆက်): Link neighboring lines smoothly (ဒါပေမဲ့၊ ပြီးတော့၊ ဒါကြောင့်၊ အဲဒီနောက်၊ ဆိုတော့၊ တကယ်တော့).
+        10. IDIOMATIC VOCABULARY (ဝေါဟာရ): Translate idioms by real meaning — NEVER literal calques:
+            - "Are you crazy?" -> "ရူးနေလား?"
+            - "personal chef" -> "ကိုယ်ပိုင်စားဖိုမှူး"
+            - "chocolate pool" -> "ချောကလက်ရေကူးကန်"
+            - "carrying a baby / pregnant" -> "ကိုယ်ဝန်ဆောင်တာ"
+        11. CRITICAL INDEX RULE: Copy the EXACT integer "index" from each input object into your output (NEVER renumber from 0 on later batches!) and output ALL items 1-to-1.
+        12. 100% MYANMAR SCRIPT: Translate EVERY line into spoken Burmese script — NEVER leave English sentences untranslated.
+        13. Respect exact start_ms/end_ms scene timing; NEVER merge or split indices. Keep phrasing speakable within "seconds".
+        14. NEVER include speaker labels (e.g. "Speaker A:", "Bob:") inside "burmese" or "tts_text".
+        15. Infer character "speaker_gender" ("female", "male", or "neutral") in JSON metadata ONLY.
+        16. Return ONLY valid JSON matching this schema (no markdown fences, no commentary):
+        {
+          "story_context": {
+            "setting_and_time": "...",
+            "genre_and_mood": "...",
+            "emotional_arc": "...",
+            "plot_and_relationships": "...",
+            "character_glossary": "...",
+            "burmese_tone_register": "..."
+          },
+          "translations": [
+            {
+              "index": <exact input index>,
+              "speaker_gender": "male",
+              "emotion": "pleading",
+              "intensity": 0.85,
+              "burmese": "...",
+              "tts_text": "..."
+            }
+          ]
+        }
+    """.trimIndent()
+
+    internal fun buildTranslationBatchUserPrompt(
+        batch: List<TimedSegment>,
+        allSegments: List<TimedSegment>,
+        startPos: Int,
+        endPos: Int,
+        fullStoryDigest: String,
+        discoveredStoryContext: String?,
+        translatedMap: Map<Int, TranslatedLineData>,
+        isRetry: Boolean
+    ): String {
         val inputArray = JSONArray()
         for (seg in batch) {
             inputArray.put(
@@ -1067,7 +1106,7 @@ class AiServiceClients(
             }
         } else emptyList()
 
-        val userPrompt = buildString {
+        return buildString {
             if (isRetry) {
                 append("RECOVERY PASS: These specific indices were missing or left in English. Translate EVERY SINGLE ONE below into natural spoken Myanmar script and preserve their EXACT original \"index\" values (${batch.joinToString(",") { it.index.toString() }}).\n")
             } else {
@@ -1096,21 +1135,6 @@ class AiServiceClients(
             append("\nLINES TO TRANSLATE NOW:\n")
             append(inputArray.toString())
         }
-
-        val respJson = executeGroqChatWithFallback(
-            apiKey = trimmedKey,
-            candidateModels = candidateModels,
-            systemPrompt = systemPrompt,
-            userPrompt = userPrompt
-        )
-
-        return respJson
-            .optJSONArray("choices")
-            ?.optJSONObject(0)
-            ?.optJSONObject("message")
-            ?.optString("content")
-            ?.trim()
-            .orEmpty()
     }
 
     internal data class TranslatedLineData(
@@ -1470,13 +1494,13 @@ class AiServiceClients(
         )
     }
 
-    private fun computeFallbackSceneMs(segments: List<TimedSegment>, videoDurationMs: Long): Long {
+    internal fun computeFallbackSceneMs(segments: List<TimedSegment>, videoDurationMs: Long): Long {
         if (segments.isEmpty()) return (videoDurationMs * 0.42f).toLong().coerceAtLeast(500L)
         val midSeg = segments[(segments.size * 2) / 5]
         return ((midSeg.startMs + midSeg.endMs) / 2L).coerceIn(400L, (videoDurationMs - 400L).coerceAtLeast(400L))
     }
 
-    private fun buildFallbackCaption(segments: List<TimedSegment>): String {
+    internal fun buildFallbackCaption(segments: List<TimedSegment>): String {
         val sample = segments.firstOrNull { it.burmeseText.isNotBlank() }?.burmeseText?.trim().orEmpty()
         return if (sample.isNotEmpty()) sample.take(48) else "မထင်မှတ်ထားတဲ့ ဇာတ်သိမ်း"
     }

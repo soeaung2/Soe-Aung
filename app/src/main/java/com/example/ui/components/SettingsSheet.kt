@@ -51,6 +51,7 @@ import com.example.data.NaraTtsDiagnosticsState
 import com.example.data.NaraVoice
 import com.example.data.SttProvider
 import com.example.data.SubtitleStyleConfig
+import com.example.data.TranslationProvider
 import com.example.ui.theme.CardBorderBlue
 import com.example.ui.theme.DarkNavy
 import com.example.ui.theme.MutedGray
@@ -83,6 +84,7 @@ fun SettingsSheet(
     onUpdateBlur: ((BlurMaskConfig) -> BlurMaskConfig) -> Unit = {},
     onUpdateBranding: ((BrandingConfig) -> BrandingConfig) -> Unit = {},
     onSelectSttProvider: (SttProvider) -> Unit = {},
+    onSelectTranslationProvider: (TranslationProvider) -> Unit = {},
     onSelectNaraVoice: (NaraVoice) -> Unit = {},
     onToggleNormalizeNumbers: (Boolean) -> Unit = {},
     onLogoPicked: (Uri) -> Unit = {},
@@ -228,6 +230,7 @@ fun SettingsSheet(
                         apiKeys = currentKeys,
                         naraDiagnostics = naraDiagnostics,
                         onSelectSttProvider = onSelectSttProvider,
+                        onSelectTranslationProvider = onSelectTranslationProvider,
                         onSelectNaraVoice = onSelectNaraVoice,
                         onToggleNormalizeNumbers = onToggleNormalizeNumbers,
                         onTestNaraVoice = {

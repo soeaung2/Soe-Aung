@@ -11,12 +11,15 @@ import com.example.data.AiServiceClients
 import com.example.data.ApiKeyRepository
 import com.example.data.ApiKeysConfig
 import com.example.data.ApiProvidersDiagnosticsState
+import com.example.data.AppLanguage
 import com.example.data.AudioPipeline
 import com.example.data.BlurMaskConfig
 import com.example.data.BrandingConfig
 import com.example.data.DialogueTtsStatus
 import com.example.data.EditorBottomTab
 import com.example.data.EditorToolTab
+import com.example.data.GeminiTranscriber
+import com.example.data.GeminiTranslator
 import com.example.data.NaraConnectionStatus
 import com.example.data.NaraTtsDiagnosticsState
 import com.example.data.NaraVoice
@@ -30,6 +33,7 @@ import com.example.data.SttProvider
 import com.example.data.SubtitleStyleConfig
 import com.example.data.TimedPcmClip
 import com.example.data.TimedSegment
+import com.example.data.TranslationProvider
 import com.example.media.RenderOutput
 import com.example.media.ThumbnailGenerator
 import com.example.media.VideoRenderer
@@ -59,6 +63,7 @@ data class StudioUiState(
     val isRightPanelOpen: Boolean = false,
     val isSettingsOpen: Boolean = false,
     val settingsSavedToast: String? = null,
+    val uiLanguage: AppLanguage = AppLanguage.EN,
 
     // Processing & Render state
     val isProcessing: Boolean = false,
@@ -90,6 +95,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val repo = ApiKeyRepository(application)
     private val aiClients = AiServiceClients()
+    private val geminiTranscriber = GeminiTranscriber(aiClients)
+    private val geminiTranslator = GeminiTranslator(aiClients)
 
     private val _uiState = MutableStateFlow(StudioUiState())
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
@@ -116,14 +123,30 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val savedSub = repo.subtitleStyleFlow.first()
                 val savedBlur = repo.blurMaskFlow.first()
                 val savedBranding = repo.brandingFlow.first()
+                val savedLang = repo.uiLanguageFlow.first()
                 _uiState.update {
                     it.copy(
                         subtitleStyle = savedSub,
                         blurMask = savedBlur,
-                        branding = savedBranding
+                        branding = savedBranding,
+                        uiLanguage = savedLang
                     )
                 }
             }
+        }
+    }
+
+    fun setUiLanguage(language: AppLanguage) {
+        if (_uiState.value.uiLanguage == language) return
+        val toast = studioStrings(language).languageSwitchedToast
+        _uiState.update {
+            it.copy(
+                uiLanguage = language,
+                settingsSavedToast = toast
+            )
+        }
+        viewModelScope.launch {
+            runCatching { repo.saveUiLanguage(language) }
         }
     }
 
@@ -729,11 +752,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return false to "ကျေးဇူးပြု၍ Video ဖိုင် အရင် Upload တင်ပေးပါ။"
         }
         val keys = state.apiKeys
-        if (keys.groqApiKey.isBlank()) {
-            return false to "Setting ထဲတွင် Groq API Key ဖြည့်သွင်းပေးပါ။"
+        val needsGroq = keys.sttProvider == SttProvider.GROQ_WHISPER ||
+            keys.translationProvider == TranslationProvider.GROQ
+        if (needsGroq && keys.groqApiKey.isBlank()) {
+            return false to "Setting ထဲတွင် Groq API Key ဖြည့်သွင်းပေးပါ (သို့) Gemini AI ကို ရွေးချယ်ပေးပါ။"
         }
         if (keys.sttProvider == SttProvider.ASSEMBLY_AI && keys.assemblyAiApiKey.isBlank()) {
-            return false to "Setting ထဲတွင် AssemblyAI API Key (သို့) Groq Whisper ကို ရွေးချယ်ပေးပါ။"
+            return false to "Setting ထဲတွင် AssemblyAI API Key (သို့) Gemini AI ကို ရွေးချယ်ပေးပါ။"
         }
         if (keys.naraGradioUrl.isBlank()) {
             return false to "Setting ထဲတွင် Nara Mini V1 Gradio URL ဖြည့်သွင်းပေးပါ။"
@@ -866,6 +891,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             apiKey = keys.groqApiKey,
                             preferFastModel = true
                         )
+                        SttProvider.GEMINI_AI -> geminiTranscriber.transcribeAudioWav(
+                            audioFile = extractedWav,
+                            videoDurationMs = fullDurationMs,
+                            onProgress = { frac ->
+                                val pct = (24 + (frac * 15f).toInt()).coerceIn(24, 39)
+                                _uiState.update { s ->
+                                    if (pct > s.overallPercent && s.overallPercent < 40) {
+                                        s.copy(overallPercent = pct)
+                                    } else s
+                                }
+                            },
+                            onStatus = { msg ->
+                                updateStep(ProcessStepType.TRANSCRIBE, StepStatus.IN_PROGRESS, msg)
+                            }
+                        )
                     }
                 }
                 if (rawSegments.isEmpty()) {
@@ -878,7 +918,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 activeStep = ProcessStepType.TRANSLATE
                 updateStep(activeStep, StepStatus.IN_PROGRESS, "နေ့စဉ်သုံး မြန်မာစကားသို့ ဘာသာပြန်နေသည်...")
                 val (translatedSegments, schema) = runWithSmoothProgress(startPercent = 40, maxPercent = 51, tickMs = 500L) {
-                    val translated = aiClients.translateToNaturalBurmese(rawSegments, keys.groqApiKey)
+                    val translated = when (keys.translationProvider) {
+                        TranslationProvider.GROQ -> aiClients.translateToNaturalBurmese(rawSegments, keys.groqApiKey)
+                        TranslationProvider.GEMINI_AI -> geminiTranslator.translateToNaturalBurmese(
+                            segments = rawSegments,
+                            onProgress = { frac ->
+                                val pct = (40 + (frac * 11f).toInt()).coerceIn(40, 51)
+                                _uiState.update { s ->
+                                    if (pct > s.overallPercent && s.overallPercent < 52) {
+                                        s.copy(overallPercent = pct)
+                                    } else s
+                                }
+                            },
+                            onStatus = { msg ->
+                                updateStep(ProcessStepType.TRANSLATE, StepStatus.IN_PROGRESS, msg)
+                            }
+                        )
+                    }
                     val fetchedSchema = aiClients.fetchNaraGradioSchema(keys.naraGradioUrl, keys.naraHfToken)
                     translated to fetchedSchema
                 }
@@ -1164,11 +1220,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         )
         _uiState.update { it.copy(overallPercent = 97) }
 
-        val marketing = aiClients.generateStoryThumbnailAndHashtags(
-            segments = syncedSegments,
-            videoDurationMs = fullDurationMs,
-            groqApiKey = keys.groqApiKey
-        )
+        val marketing = if (keys.translationProvider == TranslationProvider.GEMINI_AI || keys.groqApiKey.isBlank()) {
+            geminiTranslator.generateStoryThumbnailAndHashtags(
+                segments = syncedSegments,
+                videoDurationMs = fullDurationMs
+            )
+        } else {
+            aiClients.generateStoryThumbnailAndHashtags(
+                segments = syncedSegments,
+                videoDurationMs = fullDurationMs,
+                groqApiKey = keys.groqApiKey
+            )
+        }
         val sceneFrame = ThumbnailGenerator.extractSceneFrame(
             context = ctx,
             videoUri = videoUri,

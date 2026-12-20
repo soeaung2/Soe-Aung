@@ -13,6 +13,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.example.firebase.configureAppCheck
 import com.example.ui.StudioViewModel
 import com.example.ui.components.SettingsSheet
 import com.example.ui.screens.EditorScreen
@@ -27,6 +28,7 @@ const val ROUTE_RESULT = "result"
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE),
             navigationBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE)
@@ -68,6 +70,12 @@ class MainActivity : ComponentActivity() {
                                 viewModel.updateApiKeysAndSave(
                                     transform = { it.copy(sttProvider = provider) },
                                     toastMessage = "Transcribe Engine ကို ${provider.displayName} သို့ ပြောင်းလဲပြီးပါပြီ။"
+                                )
+                            },
+                            onSelectTranslationProvider = { provider ->
+                                viewModel.updateApiKeysAndSave(
+                                    transform = { it.copy(translationProvider = provider) },
+                                    toastMessage = "Translate AI ကို ${provider.displayName} သို့ ပြောင်းလဲပြီးပါပြီ။"
                                 )
                             },
                             onSelectNaraVoice = { voice ->
@@ -126,6 +134,7 @@ class MainActivity : ComponentActivity() {
                                 navController.navigate(ROUTE_PROCESSING)
                             },
                             canStartCheck = viewModel::canStartProcessing,
+                            onSelectLanguage = viewModel::setUiLanguage,
                             onClearToast = viewModel::clearToast
                         )
                     }
@@ -222,6 +231,12 @@ class MainActivity : ComponentActivity() {
                             viewModel.updateApiKeysAndSave(
                                 transform = { it.copy(sttProvider = provider) },
                                 toastMessage = "Transcribe Engine ကို ${provider.displayName} သို့ ပြောင်းလဲပြီးပါပြီ။"
+                            )
+                        },
+                        onSelectTranslationProvider = { provider ->
+                            viewModel.updateApiKeysAndSave(
+                                transform = { it.copy(translationProvider = provider) },
+                                toastMessage = "Translate AI ကို ${provider.displayName} သို့ ပြောင်းလဲပြီးပါပြီ။"
                             )
                         },
                         onSelectNaraVoice = { voice ->

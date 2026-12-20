@@ -7,7 +7,18 @@ const val VOICEOVER_SPEECH_TEMPO = 1.15f
 
 enum class SttProvider(val displayName: String) {
     ASSEMBLY_AI("AssemblyAI"),
-    GROQ_WHISPER("Groq Whisper")
+    GROQ_WHISPER("Groq Whisper"),
+    GEMINI_AI("Gemini AI")
+}
+
+enum class TranslationProvider(val displayName: String) {
+    GROQ("Groq"),
+    GEMINI_AI("Gemini AI")
+}
+
+enum class AppLanguage(val code: String, val chipLabel: String) {
+    EN("en", "EN"),
+    MY("my", "မြန်မာ")
 }
 
 enum class NaraVoice(val voiceId: String, val displayName: String) {
@@ -29,6 +40,7 @@ data class ApiKeysConfig(
     val naraHfToken: String = "",
     val naraNormalizeNumbers: Boolean = true,
     val sttProvider: SttProvider = SttProvider.ASSEMBLY_AI,
+    val translationProvider: TranslationProvider = TranslationProvider.GROQ,
     val naraVoice: NaraVoice = NaraVoice.SHOON
 ) {
     companion object {
@@ -43,8 +55,13 @@ data class ApiKeysConfig(
         val hasStt = when (sttProvider) {
             SttProvider.ASSEMBLY_AI -> assemblyAiApiKey.isNotBlank()
             SttProvider.GROQ_WHISPER -> groqApiKey.isNotBlank()
+            SttProvider.GEMINI_AI -> true // Powered by Firebase AI Logic (no API key or billing required)
         }
-        return hasStt && groqApiKey.isNotBlank() && naraGradioUrl.trim().startsWith("http")
+        val hasTranslate = when (translationProvider) {
+            TranslationProvider.GROQ -> groqApiKey.isNotBlank()
+            TranslationProvider.GEMINI_AI -> true // Powered by Firebase AI Logic (no API key or billing required)
+        }
+        return hasStt && hasTranslate && naraGradioUrl.trim().startsWith("http")
     }
 }
 
