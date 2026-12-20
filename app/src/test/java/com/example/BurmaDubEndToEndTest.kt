@@ -76,21 +76,33 @@ class BurmaDubEndToEndTest {
 
     @Test
     @Config(qualifiers = "w412dp-h915dp-xxhdpi")
-    fun `editor screen keeps minimalist UI by hiding tabs and manual panels while opening settings when keys missing`() {
-        var settingsOpened = false
+    fun `editor screen shows large left preview, 4 bottom shortcuts, and opens corresponding right-side feature panel`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val logoFile = File(context.cacheDir, "test_circle_logo.png").apply { writeBytes(ByteArray(64)) }
-        val state = StudioUiState(
-            selectedVideoUri = Uri.parse("content://media/external/video/media/42"),
-            branding = BrandingConfig(logoUriString = Uri.fromFile(logoFile).toString())
-        )
 
         composeRule.setContent {
+            var state by remember {
+                mutableStateOf(
+                    StudioUiState(
+                        selectedVideoUri = Uri.parse("content://media/external/video/media/42"),
+                        branding = BrandingConfig(logoUriString = Uri.fromFile(logoFile).toString())
+                    )
+                )
+            }
             BurmaDubTheme(darkTheme = false) {
                 EditorScreen(
                     uiState = state,
                     onVideoPicked = {},
-                    onSelectBottomTab = {},
+                    onSelectBottomTab = { tab ->
+                        val sameTabOpen = state.isRightPanelOpen && state.activeBottomTab == tab
+                        state = state.copy(
+                            activeBottomTab = tab,
+                            isRightPanelOpen = !sameTabOpen
+                        )
+                    },
+                    onCloseRightPanel = {
+                        state = state.copy(isRightPanelOpen = false)
+                    },
                     onUpdateSubtitle = {},
                     onUpdateBlur = {},
                     onUpdateBranding = {},
@@ -110,7 +122,7 @@ class BurmaDubEndToEndTest {
                     onTestNaraVoice = { _, _, _, _ -> },
                     onReplayTestAudio = {},
                     onSaveAllKeys = {},
-                    onOpenSettings = { settingsOpened = true },
+                    onOpenSettings = {},
                     onStartClick = {},
                     canStartCheck = { false to "API keys required" },
                     onClearToast = {}
@@ -120,25 +132,95 @@ class BurmaDubEndToEndTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("brand_title").assertTextContains("NT Recap")
+        composeRule.onNodeWithTag("left_preview_pane").assertIsDisplayed()
         composeRule.onNodeWithTag("start_button").assertIsDisplayed()
         composeRule.onNodeWithTag("change_video_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("auto_background_note").assertIsDisplayed()
-
-        // Saved logo overlay & preview expand remain live on preview
         composeRule.onNodeWithTag("draggable_circular_logo").assertExists()
-        composeRule.onNodeWithTag("preview_expand_toggle").assertIsDisplayed().performClick()
 
-        // Cluttered bottom nav tabs & manual settings panels must be HIDDEN on the main screen
-        composeRule.onNodeWithTag("editor_bottom_nav").assertDoesNotExist()
-        composeRule.onNodeWithTag("subtitle_settings_section").assertDoesNotExist()
-        composeRule.onNodeWithTag("voice_settings_section").assertDoesNotExist()
-        composeRule.onNodeWithTag("watermark_settings_section").assertDoesNotExist()
-        composeRule.onNodeWithTag("groq_key_input").assertDoesNotExist()
+        // All 4 bottom shortcuts must be visible
+        composeRule.onNodeWithTag("editor_bottom_nav").assertIsDisplayed()
+        composeRule.onNodeWithTag("bottom_nav_SUBTITLES").assertIsDisplayed()
+        composeRule.onNodeWithTag("bottom_nav_VOICE").assertIsDisplayed()
+        composeRule.onNodeWithTag("bottom_nav_WATERMARK").assertIsDisplayed()
+        composeRule.onNodeWithTag("bottom_nav_API_KEYS").assertIsDisplayed()
 
-        // Tapping Start without required keys redirects cleanly to Settings sheet
+        // Right panel starts closed so the left preview takes the full width
+        composeRule.onNodeWithTag("right_feature_panel").assertDoesNotExist()
+
+        // Tapping each shortcut reveals its matching feature panel on the right side
+        composeRule.onNodeWithTag("bottom_nav_SUBTITLES").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("right_feature_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("subtitle_settings_section").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("bottom_nav_VOICE").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("voice_settings_section").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("bottom_nav_WATERMARK").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("watermark_settings_section").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("bottom_nav_API_KEYS").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("groq_key_input").assertIsDisplayed()
+
+        // Close button dismisses right panel cleanly
+        composeRule.onNodeWithTag("right_panel_close_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("right_feature_panel").assertDoesNotExist()
+
+        // Tapping Start with missing keys (and video selected) opens API Keys right panel
         composeRule.onNodeWithTag("start_button").performClick()
         composeRule.waitForIdle()
-        assertTrue("Expected Settings sheet to open when keys are missing", settingsOpened)
+        composeRule.onNodeWithTag("right_feature_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("groq_key_input").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp-xxhdpi")
+    fun `editor screen shows only compact Upload Video button before video is uploaded`() {
+        composeRule.setContent {
+            BurmaDubTheme(darkTheme = false) {
+                EditorScreen(
+                    uiState = StudioUiState(selectedVideoUri = null),
+                    onVideoPicked = {},
+                    onSelectBottomTab = {},
+                    onCloseRightPanel = {},
+                    onUpdateSubtitle = {},
+                    onUpdateBlur = {},
+                    onUpdateBranding = {},
+                    onLogoPicked = {},
+                    onRemoveLogo = {},
+                    onMoveLogoDelta = { _, _ -> },
+                    onMoveWatermarkDelta = { _, _ -> },
+                    onSelectSttProvider = {},
+                    onSelectNaraVoice = {},
+                    onToggleNormalizeNumbers = {},
+                    onSaveGroqKey = {},
+                    onTestGroqConnection = {},
+                    onSaveAssemblyKey = {},
+                    onTestAssemblyConnection = {},
+                    onSaveNaraSettings = { _, _, _, _ -> },
+                    onTestNaraConnection = { _, _ -> },
+                    onTestNaraVoice = { _, _, _, _ -> },
+                    onReplayTestAudio = {},
+                    onSaveAllKeys = {},
+                    onOpenSettings = {},
+                    onStartClick = {},
+                    canStartCheck = { false to "Video required" },
+                    onClearToast = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("upload_video_button").assertIsDisplayed().assertTextContains("Upload Video")
+        composeRule.onNodeWithTag("upload_video_dropzone").assertDoesNotExist()
+        composeRule.onNodeWithTag("change_video_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("preview_play_pause").assertDoesNotExist()
+        composeRule.onNodeWithTag("preview_timeline_slider").assertDoesNotExist()
+        composeRule.onNodeWithTag("start_button").assertIsDisplayed()
     }
 
     @Test
@@ -218,12 +300,22 @@ class BurmaDubEndToEndTest {
 
         vm.selectBottomTab(EditorBottomTab.WATERMARK)
         assertEquals(EditorBottomTab.WATERMARK, vm.uiState.value.activeBottomTab)
+        assertTrue(vm.uiState.value.isRightPanelOpen)
         vm.moveWatermarkByDelta(-0.30f, 0.60f)
         vm.updateBranding { it.copy(watermarkText = "NT Recap Official") }
 
         assertEquals("NT Recap Official", vm.uiState.value.branding.watermarkText)
         assertTrue(vm.uiState.value.branding.watermarkXFraction in 0.10f..0.90f)
         assertTrue(vm.uiState.value.branding.watermarkYFraction in 0.05f..0.95f)
+
+        // Tapping the active tab again closes the right-side panel; tapping another opens it
+        vm.selectBottomTab(EditorBottomTab.WATERMARK)
+        assertFalse(vm.uiState.value.isRightPanelOpen)
+        vm.selectBottomTab(EditorBottomTab.VOICE)
+        assertTrue(vm.uiState.value.isRightPanelOpen)
+        assertEquals(EditorBottomTab.VOICE, vm.uiState.value.activeBottomTab)
+        vm.closeRightPanel()
+        assertFalse(vm.uiState.value.isRightPanelOpen)
     }
 
     @Test
@@ -1231,6 +1323,57 @@ class BurmaDubEndToEndTest {
             assertEquals(com.example.data.VoiceEmotion.QUESTION, result[1].emotion)
             assertEquals("ခင်ဗျား ဘာလို့ ဒီလောက် ရက်စက်တာလဲ။", result[1].burmeseText)
             assertTrue("Question TTS text should end with ? for rising intonation", result[1].effectiveTtsText.endsWith("?"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `computeSmoothProgressPercent advances monotonically and caps cleanly at maxPercent`() {
+        val values = (0..40).map { tick ->
+            StudioViewModel.computeSmoothProgressPercent(startPercent = 24, maxPercent = 39, tick = tick)
+        }
+        assertEquals(24, values.first())
+        assertTrue("Progress must advance beyond startPercent during long waits", values.last() > values.first())
+        assertTrue("Progress must stay monotonic", values.zipWithNext().all { (a, b) -> b >= a })
+        assertTrue("Progress must never exceed maxPercent", values.all { it in 24..39 })
+    }
+
+    @Test
+    fun `transcribeWithGroqWhisper prefers fast whisper-large-v3-turbo model first`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sampleAudio = File(context.cacheDir, "fast_whisper_test.wav").apply { writeBytes(ByteArray(256)) }
+        val requestedBodies = CopyOnWriteArrayList<String>()
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/audio/transcriptions") { ex ->
+            val bodyStr = ex.requestBody.bufferedReader().readText()
+            requestedBodies += bodyStr
+            val resp = JSONObject().put(
+                "segments",
+                JSONArray().put(
+                    JSONObject().put("start", 0.5).put("end", 2.0).put("text", "Hello fast whisper.")
+                )
+            ).toString().toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+        server.start()
+        try {
+            val clients = AiServiceClients(groqBaseUrl = "http://127.0.0.1:${server.address.port}")
+            val segments = clients.transcribeWithGroqWhisper(
+                audioFile = sampleAudio,
+                apiKey = "gsk_fast_stt",
+                preferFastModel = true
+            )
+            assertEquals(1, segments.size)
+            assertEquals("Hello fast whisper.", segments.first().originalText)
+            assertEquals(1, requestedBodies.size)
+            assertTrue(
+                "Fast mode must request ${AiApiConfig.GROQ_STT_FALLBACK_MODEL} first",
+                requestedBodies.first().contains(AiApiConfig.GROQ_STT_FALLBACK_MODEL)
+            )
         } finally {
             server.stop(0)
         }

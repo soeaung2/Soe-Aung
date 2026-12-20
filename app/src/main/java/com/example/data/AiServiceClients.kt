@@ -466,12 +466,14 @@ class AiServiceClients(
         audioFile: File,
         apiKey: String,
         speakerDiarization: Boolean = true,
+        onProgress: (Float) -> Unit = {},
         onStatus: (String) -> Unit = {}
     ): List<TimedSegment> = withContext(Dispatchers.IO) {
         val outcome = executeAssemblyTranscriptionJob(
             audioFile = audioFile,
             apiKey = apiKey,
             speakerDiarization = speakerDiarization,
+            onProgress = onProgress,
             onStatus = onStatus
         )
         outcome.segments
@@ -481,11 +483,13 @@ class AiServiceClients(
         audioFile: File,
         apiKey: String,
         speakerDiarization: Boolean,
+        onProgress: (Float) -> Unit = {},
         onStatus: (String) -> Unit
     ): AssemblyJobOutcome {
         val trimmed = apiKey.trim()
         require(trimmed.isNotBlank()) { "AssemblyAI API Key ဖြည့်သွင်းပေးပါ။" }
 
+        onProgress(0.08f)
         onStatus("အသံဖိုင်ကို AI စနစ်သို့ ပေးပို့နေပါသည်...")
         val uploadReq = Request.Builder()
             .url("$cleanAssemblyBaseUrl${AiApiConfig.ASSEMBLY_UPLOAD_ENDPOINT}")
@@ -498,6 +502,7 @@ class AiServiceClients(
             throw IOException("AssemblyAI Upload error: response missing upload_url")
         }
 
+        onProgress(0.28f)
         onStatus("စကားပြောသံများကို AI ဖြင့် စတင်နားထောင် ခွဲခြမ်းစိတ်ဖြာနေပါသည်...")
         val transcriptBody = JSONObject().apply {
             put("audio_url", uploadUrl)
@@ -518,10 +523,12 @@ class AiServiceClients(
             throw IOException("AssemblyAI Transcript Start error: missing job id")
         }
 
-        delay(700)
+        onProgress(0.36f)
+        delay(350)
 
         var resultJson: JSONObject? = null
-        repeat(140) { attempt ->
+        val startWaitMs = System.currentTimeMillis()
+        repeat(180) { attempt ->
             val pollReq = Request.Builder()
                 .url("$cleanAssemblyBaseUrl${AiApiConfig.ASSEMBLY_TRANSCRIPT_ENDPOINT}/$transcriptId")
                 .addHeader("authorization", trimmed)
@@ -530,19 +537,24 @@ class AiServiceClients(
             val pollJson = executeJsonWithRetry(pollReq, provider = "AssemblyAI", label = "AssemblyAI Poll", maxRetries = 5, onRetryWait = onStatus)
             when (val status = pollJson.optString("status")) {
                 "completed" -> {
+                    onProgress(1.0f)
                     resultJson = pollJson
                     return@repeat
                 }
                 "error" -> throw IOException("AssemblyAI Error: ${pollJson.optString("error", "Unknown error")}")
                 else -> {
+                    val elapsedSec = ((System.currentTimeMillis() - startWaitMs) / 1000L).coerceAtLeast(0L)
+                    // Smooth asymptotic progress between 0.36f and 0.94f while server processes
+                    val asymptotic = 0.36f + 0.58f * (1f - 1f / (1f + attempt * 0.14f))
+                    onProgress(asymptotic.coerceIn(0.36f, 0.94f))
                     if (attempt % 2 == 0) {
                         val friendlyMsg = when (status) {
-                            "queued" -> "စကားသံများကို စတင်နားထောင်ရန် အလှည့်စောင့်နေပါသည်..."
-                            else -> "စကားပြောသံများကို AI ဖြင့် တိကျစွာ စာသားပြောင်းနေပါသည်..."
+                            "queued" -> "စကားသံများကို စတင်နားထောင်ရန် အလှည့်စောင့်နေပါသည်... (${elapsedSec}s)"
+                            else -> "စကားပြောသံများကို AI ဖြင့် တိကျစွာ စာသားပြောင်းနေပါသည်... (${elapsedSec}s)"
                         }
                         onStatus(friendlyMsg)
                     }
-                    val pollDelayMs = if (attempt < 15) 1100L else 1800L
+                    val pollDelayMs = if (attempt < 25) 550L else 950L
                     delay(pollDelayMs)
                 }
             }
@@ -639,15 +651,23 @@ class AiServiceClients(
      */
     suspend fun transcribeWithGroqWhisper(
         audioFile: File,
-        apiKey: String
+        apiKey: String,
+        preferFastModel: Boolean = true
     ): List<TimedSegment> = withContext(Dispatchers.IO) {
         val trimmed = apiKey.trim()
         require(trimmed.isNotBlank()) { "Groq API Key ဖြည့်သွင်းပေးပါ။" }
 
-        val sttCandidates = listOf(
-            AiApiConfig.GROQ_STT_PRIMARY_MODEL,
-            AiApiConfig.GROQ_STT_FALLBACK_MODEL
-        )
+        val sttCandidates = if (preferFastModel) {
+            listOf(
+                AiApiConfig.GROQ_STT_FALLBACK_MODEL, // whisper-large-v3-turbo (much faster)
+                AiApiConfig.GROQ_STT_PRIMARY_MODEL   // whisper-large-v3 fallback
+            )
+        } else {
+            listOf(
+                AiApiConfig.GROQ_STT_PRIMARY_MODEL,
+                AiApiConfig.GROQ_STT_FALLBACK_MODEL
+            )
+        }
         var lastError: Throwable? = null
         for ((idx, modelId) in sttCandidates.withIndex()) {
             val multipart = MultipartBody.Builder()

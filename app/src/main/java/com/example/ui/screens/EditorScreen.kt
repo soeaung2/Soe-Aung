@@ -4,18 +4,26 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,15 +33,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material.icons.outlined.Title
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,6 +56,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -57,7 +75,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ApiKeysConfig
@@ -69,9 +86,14 @@ import com.example.data.NaraVoice
 import com.example.data.SttProvider
 import com.example.data.SubtitleStyleConfig
 import com.example.ui.StudioUiState
+import com.example.ui.components.ApiSettingsCardsColumn
+import com.example.ui.components.SubtitleSettingsSection
 import com.example.ui.components.VideoPreview9x16
+import com.example.ui.components.VoiceSettingsSection
+import com.example.ui.components.WatermarkSettingsSection
 import com.example.ui.theme.CardBorderBlue
 import com.example.ui.theme.DarkNavy
+import com.example.ui.theme.LightBlue
 import com.example.ui.theme.MutedGray
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SoftBlue
@@ -80,12 +102,12 @@ import com.example.ui.theme.SoftGreenText
 import com.example.ui.theme.SoftSkyBlue
 import kotlinx.coroutines.launch
 
-@Suppress("UNUSED_PARAMETER")
 @Composable
 fun EditorScreen(
     uiState: StudioUiState,
     onVideoPicked: (Uri) -> Unit,
     onSelectBottomTab: (EditorBottomTab) -> Unit,
+    onCloseRightPanel: () -> Unit = {},
     onUpdateSubtitle: ((SubtitleStyleConfig) -> SubtitleStyleConfig) -> Unit,
     onUpdateBlur: ((BlurMaskConfig) -> BlurMaskConfig) -> Unit,
     onUpdateBranding: ((BrandingConfig) -> BrandingConfig) -> Unit,
@@ -122,6 +144,12 @@ fun EditorScreen(
         if (uri != null) onVideoPicked(uri)
     }
 
+    val logoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onLogoPicked(uri)
+    }
+
     LaunchedEffect(uiState.settingsSavedToast) {
         uiState.settingsSavedToast?.let { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -145,7 +173,7 @@ fun EditorScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -181,7 +209,7 @@ fun EditorScreen(
                                     text = if (uiState.apiKeys.hasRequiredKeys()) "Ready" else "Setup",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (uiState.apiKeys.hasRequiredKeys()) SoftGreenText else SoftBlue,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                 )
                             }
                             IconButton(
@@ -199,6 +227,67 @@ fun EditorScreen(
                     HorizontalDivider(color = CardBorderBlue, thickness = 1.dp)
                 }
             }
+        },
+        bottomBar = {
+            Surface(
+                color = PureWhite,
+                shadowElevation = 6.dp
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = CardBorderBlue, thickness = 1.dp)
+                    NavigationBar(
+                        containerColor = PureWhite,
+                        tonalElevation = 0.dp,
+                        windowInsets = WindowInsets(0, 0, 0, 0),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .testTag("editor_bottom_nav")
+                    ) {
+                        EditorBottomTab.entries.forEach { tab ->
+                            val selected = uiState.isRightPanelOpen && uiState.activeBottomTab == tab
+                            val selectedIcon = when (tab) {
+                                EditorBottomTab.SUBTITLES -> Icons.Rounded.Subtitles
+                                EditorBottomTab.VOICE -> Icons.Rounded.RecordVoiceOver
+                                EditorBottomTab.WATERMARK -> Icons.Rounded.Title
+                                EditorBottomTab.API_KEYS -> Icons.Rounded.Key
+                            }
+                            val unselectedIcon = when (tab) {
+                                EditorBottomTab.SUBTITLES -> Icons.Outlined.Subtitles
+                                EditorBottomTab.VOICE -> Icons.Outlined.RecordVoiceOver
+                                EditorBottomTab.WATERMARK -> Icons.Outlined.Title
+                                EditorBottomTab.API_KEYS -> Icons.Outlined.Key
+                            }
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { onSelectBottomTab(tab) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) selectedIcon else unselectedIcon,
+                                        contentDescription = tab.label
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = SoftBlue,
+                                    selectedTextColor = SoftBlue,
+                                    indicatorColor = LightBlue,
+                                    unselectedIconColor = MutedGray,
+                                    unselectedTextColor = MutedGray
+                                ),
+                                modifier = Modifier.testTag("bottom_nav_${tab.name}")
+                            )
+                        }
+                    }
+                }
+            }
         }
     ) { innerPadding ->
         BoxWithConstraints(
@@ -206,167 +295,368 @@ fun EditorScreen(
                 .fillMaxSize()
                 .background(PureWhite)
                 .padding(innerPadding)
-                .navigationBarsPadding()
                 .imePadding()
         ) {
-            val targetPreviewHeight = when {
-                uiState.selectedVideoUri == null -> (maxHeight * 0.56f).coerceIn(240.dp, 460.dp)
-                isPreviewExpanded -> (maxHeight * 0.68f).coerceIn(300.dp, 580.dp)
-                else -> (maxHeight * 0.58f).coerceIn(260.dp, 500.dp)
+            val isWideScreen = maxWidth >= 600.dp
+            val leftWeightTarget = when {
+                !uiState.isRightPanelOpen -> 1f
+                isPreviewExpanded -> if (isWideScreen) 0.58f else 0.54f
+                isWideScreen -> 0.54f
+                else -> 0.49f
             }
+            val rightWeightTarget = (1f - leftWeightTarget).coerceAtLeast(0.01f)
+            val animatedLeftWeight by animateFloatAsState(
+                targetValue = leftWeightTarget,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                label = "left_preview_weight"
+            )
+
+            // Generous vertical space so the Preview Video stays BIG on the left side
+            val reservedForActionsDp = if (uiState.selectedVideoUri != null) 126.dp else 84.dp
+            val targetPreviewHeight = (maxHeight - reservedForActionsDp).coerceIn(200.dp, 640.dp)
             val heroPreviewHeight by animateDpAsState(
                 targetValue = targetPreviewHeight,
                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                 label = "preview_stage_height"
             )
 
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (uiState.isRightPanelOpen) 8.dp else 0.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                // LEFT SIDE: Large Preview Video + Primary Upload / Start Actions
                 Column(
                     modifier = Modifier
-                        .widthIn(max = 600.dp)
-                        .fillMaxWidth()
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState()),
+                        .weight(animatedLeftWeight)
+                        .fillMaxHeight()
+                        .testTag("left_preview_pane"),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // Hero 9:16 Preview Stage (saved subtitle, blur, logo & watermark apply silently)
-                    VideoPreview9x16(
-                        videoUri = uiState.selectedVideoUri,
-                        videoDurationMs = uiState.videoDurationMs,
-                        subtitleStyle = uiState.subtitleStyle,
-                        blurMask = uiState.blurMask,
-                        branding = uiState.branding,
-                        activeBottomTab = EditorBottomTab.SUBTITLES,
-                        highlightBlurFrame = uiState.activeToolTab == EditorToolTab.ORIGINAL_BLUR,
-                        isExpanded = isPreviewExpanded,
-                        onToggleExpand = { isPreviewExpanded = !isPreviewExpanded },
-                        onPickVideoClick = {
-                            videoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                            )
-                        },
-                        onMoveLogoDelta = onMoveLogoDelta,
-                        onMoveWatermarkDelta = onMoveWatermarkDelta,
-                        maxPreviewHeight = heroPreviewHeight
-                    )
-
-                    Spacer(modifier = Modifier.height(18.dp))
-
-                    // Minimal Primary Action Row: Upload/Change Video + Start
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = if (uiState.isRightPanelOpen && uiState.selectedVideoUri != null) {
+                            Alignment.CenterStart
+                        } else {
+                            Alignment.Center
+                        }
                     ) {
-                        OutlinedButton(
-                            onClick = {
+                        VideoPreview9x16(
+                            videoUri = uiState.selectedVideoUri,
+                            videoDurationMs = uiState.videoDurationMs,
+                            subtitleStyle = uiState.subtitleStyle,
+                            blurMask = uiState.blurMask,
+                            branding = uiState.branding,
+                            activeBottomTab = if (uiState.isRightPanelOpen) uiState.activeBottomTab else EditorBottomTab.SUBTITLES,
+                            highlightBlurFrame = uiState.isRightPanelOpen && uiState.activeToolTab == EditorToolTab.ORIGINAL_BLUR,
+                            isExpanded = isPreviewExpanded,
+                            onToggleExpand = { isPreviewExpanded = !isPreviewExpanded },
+                            onPickVideoClick = {
                                 videoPicker.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                                 )
                             },
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, CardBorderBlue),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                            modifier = Modifier
-                                .height(52.dp)
-                                .testTag("change_video_button")
+                            onMoveLogoDelta = onMoveLogoDelta,
+                            onMoveWatermarkDelta = onMoveWatermarkDelta,
+                            maxPreviewHeight = heroPreviewHeight
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Avoid duplicating Upload Video when empty; show Change + Start once a video is loaded.
+                    if (uiState.selectedVideoUri == null) {
+                        StartActionButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            canStartCheck = canStartCheck,
+                            uiState = uiState,
+                            scope = scope,
+                            snackbarHostState = snackbarHostState,
+                            onStartClick = onStartClick,
+                            onMissingKeys = { onSelectBottomTab(EditorBottomTab.API_KEYS) }
+                        )
+                    } else if (uiState.isRightPanelOpen && !isWideScreen) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = if (uiState.selectedVideoUri == null) Icons.Rounded.VideoLibrary else Icons.Rounded.SwapHoriz,
-                                contentDescription = null,
-                                tint = SoftBlue,
-                                modifier = Modifier.size(18.dp)
+                            StartActionButton(
+                                modifier = Modifier.fillMaxWidth(),
+                                canStartCheck = canStartCheck,
+                                uiState = uiState,
+                                scope = scope,
+                                snackbarHostState = snackbarHostState,
+                                onStartClick = onStartClick,
+                                onMissingKeys = { onSelectBottomTab(EditorBottomTab.API_KEYS) }
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (uiState.selectedVideoUri == null) "Video Upload" else "Change Video",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = DarkNavy,
-                                maxLines = 1
+                            UploadVideoButton(
+                                hasVideo = true,
+                                compact = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    videoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                    )
+                                }
                             )
                         }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            UploadVideoButton(
+                                hasVideo = true,
+                                compact = false,
+                                modifier = Modifier.weight(0.46f),
+                                onClick = {
+                                    videoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                    )
+                                }
+                            )
+                            StartActionButton(
+                                modifier = Modifier.weight(0.54f),
+                                canStartCheck = canStartCheck,
+                                uiState = uiState,
+                                scope = scope,
+                                snackbarHostState = snackbarHostState,
+                                onStartClick = onStartClick,
+                                onMissingKeys = { onSelectBottomTab(EditorBottomTab.API_KEYS) }
+                            )
+                        }
+                    }
+                }
 
-                        Button(
-                            onClick = {
-                                val (ok, reason) = canStartCheck()
-                                if (ok) {
-                                    onStartClick()
-                                } else {
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar(reason ?: "စစ်ဆေးပါ")
+                // RIGHT SIDE: Feature Panel pops open beside the Preview Video when any of the 4 shortcuts is tapped
+                AnimatedVisibility(
+                    visible = uiState.isRightPanelOpen,
+                    enter = fadeIn() + expandHorizontally(expandFrom = Alignment.End),
+                    exit = fadeOut() + shrinkHorizontally(shrinkTowards = Alignment.End),
+                    modifier = Modifier
+                        .weight(rightWeightTarget)
+                        .fillMaxHeight()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = PureWhite,
+                        border = BorderStroke(1.dp, CardBorderBlue),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("right_feature_panel")
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            // Panel Header with Close icon button (48dp touch target)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(SoftSkyBlue)
+                                    .padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = when (uiState.activeBottomTab) {
+                                            EditorBottomTab.SUBTITLES -> Icons.Rounded.Subtitles
+                                            EditorBottomTab.VOICE -> Icons.Rounded.RecordVoiceOver
+                                            EditorBottomTab.WATERMARK -> Icons.Rounded.Title
+                                            EditorBottomTab.API_KEYS -> Icons.Rounded.Key
+                                        },
+                                        contentDescription = null,
+                                        tint = SoftBlue,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = uiState.activeBottomTab.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = DarkNavy,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onCloseRightPanel,
+                                    modifier = Modifier.testTag("right_panel_close_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Close Panel",
+                                        tint = MutedGray,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = CardBorderBlue, thickness = 1.dp)
+
+                            // Independently scrollable tool content
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                when (uiState.activeBottomTab) {
+                                    EditorBottomTab.SUBTITLES -> {
+                                        SubtitleSettingsSection(
+                                            subtitleStyle = uiState.subtitleStyle,
+                                            blurMask = uiState.blurMask,
+                                            onUpdateSubtitle = onUpdateSubtitle,
+                                            onUpdateBlur = onUpdateBlur
+                                        )
                                     }
-                                    if (uiState.selectedVideoUri != null && !uiState.apiKeys.hasRequiredKeys()) {
-                                        onOpenSettings()
+                                    EditorBottomTab.VOICE -> {
+                                        VoiceSettingsSection(
+                                            apiKeys = uiState.apiKeys,
+                                            naraDiagnostics = uiState.naraDiagnostics,
+                                            onSelectSttProvider = onSelectSttProvider,
+                                            onSelectNaraVoice = onSelectNaraVoice,
+                                            onToggleNormalizeNumbers = onToggleNormalizeNumbers,
+                                            onTestNaraVoice = {
+                                                onTestNaraVoice(
+                                                    uiState.apiKeys.naraGradioUrl,
+                                                    uiState.apiKeys.naraHfToken,
+                                                    uiState.apiKeys.naraVoice.voiceId,
+                                                    uiState.apiKeys.naraNormalizeNumbers
+                                                )
+                                            }
+                                        )
+                                    }
+                                    EditorBottomTab.WATERMARK -> {
+                                        WatermarkSettingsSection(
+                                            branding = uiState.branding,
+                                            onUpdateBranding = onUpdateBranding,
+                                            onPickLogoClick = {
+                                                logoPicker.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                )
+                                            },
+                                            onRemoveLogoClick = onRemoveLogo
+                                        )
+                                    }
+                                    EditorBottomTab.API_KEYS -> {
+                                        ApiSettingsCardsColumn(
+                                            currentKeys = uiState.apiKeys,
+                                            providersDiagnostics = uiState.apiProvidersDiagnostics,
+                                            naraDiagnostics = uiState.naraDiagnostics,
+                                            onSaveGroqKey = onSaveGroqKey,
+                                            onTestGroqConnection = onTestGroqConnection,
+                                            onSaveAssemblyKey = onSaveAssemblyKey,
+                                            onTestAssemblyConnection = onTestAssemblyConnection,
+                                            onTestAssemblyTranscription = onTestAssemblyTranscription,
+                                            onToggleSpeakerDiarization = onToggleSpeakerDiarization,
+                                            onSaveNaraSettings = onSaveNaraSettings,
+                                            onTestNaraConnection = onTestNaraConnection,
+                                            onTestNaraVoice = onTestNaraVoice,
+                                            onReplayTestAudio = onReplayTestAudio,
+                                            onSaveAll = onSaveAllKeys,
+                                            showSaveAllButton = true,
+                                            saveAllLabel = "Save All"
+                                        )
                                     }
                                 }
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = SoftBlue,
-                                contentColor = PureWhite
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(52.dp)
-                                .testTag("start_button")
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Start",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = PureWhite,
-                                maxLines = 1
-                            )
+                                Spacer(modifier = Modifier.height(10.dp))
+                            }
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Subtle background automation indicator (reassures user hidden features run automatically)
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = SoftSkyBlue,
-                        border = BorderStroke(1.dp, CardBorderBlue),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("auto_background_note")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = SoftBlue,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "အသံသွင်း၊ စာတန်းထိုး၊ Blur နှင့် Watermark တို့ကို နောက်ကွယ်မှ အလိုအလျောက် လုပ်ဆောင်ပေးပါမည်",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MutedGray,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(18.dp))
                 }
             }
         }
     }
 }
 
+@Composable
+private fun UploadVideoButton(
+    hasVideo: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, CardBorderBlue),
+        contentPadding = PaddingValues(horizontal = if (compact) 8.dp else 12.dp, vertical = 10.dp),
+        modifier = modifier
+            .height(48.dp)
+            .testTag("change_video_button")
+    ) {
+        Icon(
+            imageVector = if (!hasVideo) Icons.Rounded.VideoLibrary else Icons.Rounded.SwapHoriz,
+            contentDescription = null,
+            tint = SoftBlue,
+            modifier = Modifier.size(17.dp)
+        )
+        Spacer(modifier = Modifier.width(5.dp))
+        Text(
+            text = when {
+                !hasVideo && compact -> "Upload"
+                !hasVideo -> "Video Upload"
+                compact -> "Change"
+                else -> "Change Video"
+            },
+            style = MaterialTheme.typography.labelLarge,
+            color = DarkNavy,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun StartActionButton(
+    modifier: Modifier = Modifier,
+    canStartCheck: () -> Pair<Boolean, String?>,
+    uiState: StudioUiState,
+    scope: kotlinx.coroutines.CoroutineScope,
+    snackbarHostState: SnackbarHostState,
+    onStartClick: () -> Unit,
+    onMissingKeys: () -> Unit
+) {
+    Button(
+        onClick = {
+            val (ok, reason) = canStartCheck()
+            if (ok) {
+                onStartClick()
+            } else {
+                scope.launch {
+                    snackbarHostState.showSnackbar(reason ?: "စစ်ဆေးပါ")
+                }
+                if (uiState.selectedVideoUri != null && !uiState.apiKeys.hasRequiredKeys()) {
+                    onMissingKeys()
+                }
+            }
+        },
+        shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = SoftBlue,
+            contentColor = PureWhite
+        ),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        modifier = modifier
+            .height(48.dp)
+            .testTag("start_button")
+    ) {
+        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(19.dp))
+        Spacer(modifier = Modifier.width(5.dp))
+        Text(
+            text = "Start",
+            style = MaterialTheme.typography.labelLarge,
+            color = PureWhite,
+            maxLines = 1
+        )
+    }
+}

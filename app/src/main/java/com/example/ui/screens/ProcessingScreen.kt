@@ -271,6 +271,7 @@ fun ProcessingScreen(
                                     text = when {
                                         uiState.renderOutput != null -> "အဆင့်အားလုံး နောက်ကွယ်မှ အောင်မြင်စွာ ပြီးစီးပါပြီ"
                                         uiState.processingError != null -> "အောက်ပါ အကြောင်းပြချက်ကို စစ်ဆေးပြီး ပြန်စမ်းပါ"
+                                        currentActiveStep != null && currentActiveStep.detail.isNotBlank() -> currentActiveStep.detail
                                         else -> "နောက်ကွယ်မှ အလိုအလျောက် လုပ်ဆောင်နေပါသည် ($completedStepsCount/${uiState.steps.size})"
                                     },
                                     style = MaterialTheme.typography.bodySmall,

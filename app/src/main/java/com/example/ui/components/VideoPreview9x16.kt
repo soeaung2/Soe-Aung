@@ -136,7 +136,7 @@ fun VideoPreview9x16(
                     val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
                     if (w > 0f && h > 0f) {
                         val (effW, effH) = if (rot == 90 || rot == 270) h to w else w to h
-                        (effW / effH).coerceIn(0.45f, 2.0f)
+                        (effW / effH).coerceIn(0.35f, 2.4f)
                     } else null
                 } catch (_: Throwable) {
                     null
@@ -164,8 +164,9 @@ fun VideoPreview9x16(
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
-                    val ratio = (videoSize.width.toFloat() / videoSize.height.toFloat()).coerceIn(0.45f, 2.0f)
-                    if (abs(ratio - videoAspectRatio) > 0.02f) {
+                    val par = if (videoSize.pixelWidthHeightRatio > 0f) videoSize.pixelWidthHeightRatio else 1f
+                    val ratio = ((videoSize.width.toFloat() * par) / videoSize.height.toFloat()).coerceIn(0.35f, 2.4f)
+                    if (abs(ratio - videoAspectRatio) > 0.01f) {
                         videoAspectRatio = ratio
                     }
                 }
@@ -191,76 +192,44 @@ fun VideoPreview9x16(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (videoUri == null || exoPlayer == null) {
-            val dropzoneWidth = (maxPreviewHeight * (9f / 16f)).coerceIn(124.dp, 220.dp)
-            Surface(
-                modifier = Modifier
-                    .width(dropzoneWidth)
-                    .aspectRatio(9f / 16f),
-                shape = RoundedCornerShape(16.dp),
-                color = PureWhite,
+            // Minimal compact button before a video is chosen; full native-ratio preview appears only after upload.
+            Button(
+                onClick = onPickVideoClick,
+                shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, CardBorderBlue),
-                shadowElevation = 1.dp
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = LightBlue,
+                    contentColor = DarkNavy
+                ),
+                elevation = ButtonDefaults.buttonElevation(
+                    defaultElevation = 1.dp,
+                    pressedElevation = 0.dp
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("upload_video_button")
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(onClick = onPickVideoClick)
-                        .padding(12.dp)
-                        .testTag("upload_video_dropzone"),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = LightBlue,
-                        modifier = Modifier.size(46.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.VideoLibrary,
-                                contentDescription = "Upload Video",
-                                tint = SoftBlue,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "9:16 Video Upload",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = DarkNavy,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Upload တင်ပြီး Live ကြည့်ရှုပါ",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MutedGray,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Button(
-                        onClick = onPickVideoClick,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SoftBlue,
-                            contentColor = PureWhite
-                        ),
-                        modifier = Modifier.testTag("upload_video_button")
-                    ) {
-                        Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("ရွေးချယ်ရန်", style = MaterialTheme.typography.bodySmall, color = PureWhite)
-                    }
-                }
+                Icon(
+                    imageVector = Icons.Rounded.UploadFile,
+                    contentDescription = "Upload Video",
+                    tint = SoftBlue,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Upload Video",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = DarkNavy,
+                    maxLines = 1
+                )
             }
         } else {
             BoxWithConstraints(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
-                val clampedRatio = videoAspectRatio.coerceIn(0.45f, 2.0f)
+                val clampedRatio = videoAspectRatio.coerceIn(0.35f, 2.4f)
                 val targetW = (maxPreviewHeight * clampedRatio).coerceAtMost(maxWidth)
                 val targetH = (targetW / clampedRatio).coerceAtMost(maxPreviewHeight)
 
@@ -481,18 +450,15 @@ fun VideoPreview9x16(
 
         // Compact Preview Controls: Play/Pause, Timeline Slider & Duration
         if (videoUri != null && exoPlayer != null) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = PureWhite,
-                    border = BorderStroke(1.dp, CardBorderBlue),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = PureWhite,
+                border = BorderStroke(1.dp, CardBorderBlue),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val isCompactControls = maxWidth < 250.dp
+                    val playPauseBtn: @Composable () -> Unit = {
                         IconButton(
                             onClick = {
                                 if (isPlaying) {
@@ -512,31 +478,8 @@ fun VideoPreview9x16(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        Slider(
-                            value = if (videoDurationMs > 0) (currentPosMs.toFloat() / videoDurationMs.toFloat()).coerceIn(0f, 1f) else 0f,
-                            onValueChange = { frac ->
-                                val target = (frac * videoDurationMs).toLong()
-                                currentPosMs = target
-                                exoPlayer.seekTo(target)
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = SoftBlue,
-                                activeTrackColor = SoftBlue,
-                                inactiveTrackColor = LightBlue
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("preview_timeline_slider")
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "${formatMs(currentPosMs)} / ${formatMs(videoDurationMs)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MutedGray,
-                            modifier = Modifier
-                                .padding(end = 2.dp)
-                                .testTag("preview_duration_text")
-                        )
+                    }
+                    val expandBtn: @Composable () -> Unit = {
                         IconButton(
                             onClick = onToggleExpand,
                             modifier = Modifier.testTag("preview_expand_toggle")
@@ -549,9 +492,86 @@ fun VideoPreview9x16(
                             )
                         }
                     }
+                    if (isCompactControls) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 2.dp, vertical = 2.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                playPauseBtn()
+                                Slider(
+                                    value = if (videoDurationMs > 0) (currentPosMs.toFloat() / videoDurationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                                    onValueChange = { frac ->
+                                        val target = (frac * videoDurationMs).toLong()
+                                        currentPosMs = target
+                                        exoPlayer.seekTo(target)
+                                    },
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = SoftBlue,
+                                        activeTrackColor = SoftBlue,
+                                        inactiveTrackColor = LightBlue
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("preview_timeline_slider")
+                                )
+                                expandBtn()
+                            }
+                            Text(
+                                text = "${formatMs(currentPosMs)} / ${formatMs(videoDurationMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MutedGray,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 4.dp)
+                                    .testTag("preview_duration_text")
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            playPauseBtn()
+                            Slider(
+                                value = if (videoDurationMs > 0) (currentPosMs.toFloat() / videoDurationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                                onValueChange = { frac ->
+                                    val target = (frac * videoDurationMs).toLong()
+                                    currentPosMs = target
+                                    exoPlayer.seekTo(target)
+                                },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = SoftBlue,
+                                    activeTrackColor = SoftBlue,
+                                    inactiveTrackColor = LightBlue
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("preview_timeline_slider")
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "${formatMs(currentPosMs)} / ${formatMs(videoDurationMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MutedGray,
+                                modifier = Modifier
+                                    .padding(end = 2.dp)
+                                    .testTag("preview_duration_text")
+                            )
+                            expandBtn()
+                        }
+                    }
                 }
             }
         }
+    }
 }
 
 private fun formatMs(ms: Long): String {

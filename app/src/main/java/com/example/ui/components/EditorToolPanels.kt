@@ -8,7 +8,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -125,15 +128,22 @@ fun SubtitleSettingsSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(Icons.Rounded.FormatColorText, contentDescription = null, tint = SoftBlue, modifier = Modifier.size(16.dp))
-                        Text("Subtitle", style = MaterialTheme.typography.titleMedium, color = DarkNavy)
+                        Text(
+                            "Subtitle",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = DarkNavy,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text("Bold", style = MaterialTheme.typography.labelSmall, color = MutedGray)
                         Switch(
@@ -285,63 +295,110 @@ fun VoiceSettingsSection(
         border = BorderStroke(1.dp, CardBorderBlue),
         shadowElevation = 1.dp
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = SoftBlue, modifier = Modifier.size(16.dp))
-                Text("Voice & Transcribe", style = MaterialTheme.typography.titleMedium, color = DarkNavy)
-            }
-
-            Row(
+            val isCompact = maxWidth < 250.dp
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                SttProvider.entries.forEach { provider ->
-                    FilterChip(
-                        selected = apiKeys.sttProvider == provider,
-                        onClick = { onSelectSttProvider(provider) },
-                        label = {
-                            Text(
-                                provider.displayName,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = LightBlue,
-                            selectedLabelColor = DarkNavy,
-                            containerColor = PureWhite,
-                            labelColor = MutedGray
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = apiKeys.sttProvider == provider,
-                            borderColor = LightBorderGray,
-                            selectedBorderColor = SoftBlue
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("stt_provider_chip_${provider.name}")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = SoftBlue, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = if (isCompact) "Voice & STT" else "Voice & Transcribe",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = DarkNavy,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-            }
 
-            Text("Nara Mini V1 Burmese Voice", style = MaterialTheme.typography.labelMedium, color = DarkNavy)
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                NaraVoice.entries.chunked(2).forEach { pair ->
+                if (isCompact) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SttProvider.entries.forEach { provider ->
+                            FilterChip(
+                                selected = apiKeys.sttProvider == provider,
+                                onClick = { onSelectSttProvider(provider) },
+                                label = {
+                                    Text(
+                                        provider.displayName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = LightBlue,
+                                    selectedLabelColor = DarkNavy,
+                                    containerColor = PureWhite,
+                                    labelColor = MutedGray
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = apiKeys.sttProvider == provider,
+                                    borderColor = LightBorderGray,
+                                    selectedBorderColor = SoftBlue
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("stt_provider_chip_${provider.name}")
+                            )
+                        }
+                    }
+                } else {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        pair.forEach { voice ->
+                        SttProvider.entries.forEach { provider ->
+                            FilterChip(
+                                selected = apiKeys.sttProvider == provider,
+                                onClick = { onSelectSttProvider(provider) },
+                                label = {
+                                    Text(
+                                        provider.displayName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = LightBlue,
+                                    selectedLabelColor = DarkNavy,
+                                    containerColor = PureWhite,
+                                    labelColor = MutedGray
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = apiKeys.sttProvider == provider,
+                                    borderColor = LightBorderGray,
+                                    selectedBorderColor = SoftBlue
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("stt_provider_chip_${provider.name}")
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = if (isCompact) "Nara Burmese Voice" else "Nara Mini V1 Burmese Voice",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = DarkNavy,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (isCompact) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        NaraVoice.entries.forEach { voice ->
                             val isSupported = naraDiagnostics.availableVoices.isEmpty() ||
                                 voice.voiceId in naraDiagnostics.availableVoices
                             FilterChip(
@@ -369,63 +426,119 @@ fun VoiceSettingsSection(
                                     selectedBorderColor = SoftBlue
                                 ),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
                                     .testTag("voice_tab_chip_${voice.voiceId}")
                             )
                         }
                     }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        NaraVoice.entries.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                pair.forEach { voice ->
+                                    val isSupported = naraDiagnostics.availableVoices.isEmpty() ||
+                                        voice.voiceId in naraDiagnostics.availableVoices
+                                    FilterChip(
+                                        selected = apiKeys.naraVoice == voice,
+                                        enabled = isSupported,
+                                        onClick = { onSelectNaraVoice(voice) },
+                                        label = {
+                                            Text(
+                                                text = voice.displayName,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = LightBlue,
+                                            selectedLabelColor = DarkNavy,
+                                            containerColor = PureWhite,
+                                            labelColor = MutedGray
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = isSupported,
+                                            selected = apiKeys.naraVoice == voice,
+                                            borderColor = LightBorderGray,
+                                            selectedBorderColor = SoftBlue
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("voice_tab_chip_${voice.voiceId}")
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("မြန်မာဂဏန်းများ စာသားဖတ်ရန်", style = MaterialTheme.typography.bodySmall, color = DarkNavy)
-                Switch(
-                    checked = apiKeys.naraNormalizeNumbers,
-                    onCheckedChange = onToggleNormalizeNumbers,
-                    colors = lightSwitchColors()
-                )
-            }
-
-            if (naraDiagnostics.connectionStatus == NaraConnectionStatus.CONNECTED) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = SoftGreenBg,
-                    border = BorderStroke(1.dp, SoftGreenBorder)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Nara Mini V1 Connected ✓ (${naraDiagnostics.testAudioDurationMs}ms)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SoftGreenText,
+                        text = "မြန်မာဂဏန်းများ စာသားဖတ်ရန်",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DarkNavy,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .weight(1f)
+                            .padding(end = 6.dp)
+                    )
+                    Switch(
+                        checked = apiKeys.naraNormalizeNumbers,
+                        onCheckedChange = onToggleNormalizeNumbers,
+                        colors = lightSwitchColors()
                     )
                 }
-            }
 
-            Button(
-                onClick = onTestNaraVoice,
-                enabled = !naraDiagnostics.isTestingVoice,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = SoftSkyBlue,
-                    contentColor = SoftBlue
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("voice_tab_test_button")
-            ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (naraDiagnostics.isTestingVoice) "Nara Testing..." else "Test Nara Mini V1 Voice",
-                    style = MaterialTheme.typography.labelLarge
-                )
+                if (naraDiagnostics.connectionStatus == NaraConnectionStatus.CONNECTED) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SoftGreenBg,
+                        border = BorderStroke(1.dp, SoftGreenBorder)
+                    ) {
+                        Text(
+                            text = "Nara Mini V1 Connected ✓ (${naraDiagnostics.testAudioDurationMs}ms)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SoftGreenText,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = onTestNaraVoice,
+                    enabled = !naraDiagnostics.isTestingVoice,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SoftSkyBlue,
+                        contentColor = SoftBlue
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("voice_tab_test_button")
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            naraDiagnostics.isTestingVoice -> "Testing..."
+                            isCompact -> "Test Voice"
+                            else -> "Test Nara Mini V1 Voice"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -470,89 +583,157 @@ fun WatermarkSettingsSection(
                 color = SoftSkyBlue,
                 border = BorderStroke(1.dp, CardBorderBlue)
             ) {
-                Column(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Row(
+                    val isCompactLogo = maxWidth < 220.dp
+                    val logoUri = branding.logoUriString
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        val logoUri = branding.logoUriString
-                        if (!logoUri.isNullOrBlank()) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(Uri.parse(logoUri))
-                                    .build(),
-                                contentDescription = "Selected Circular Logo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .border(1.2.dp, SoftBlue, CircleShape)
-                                    .testTag("selected_logo_thumbnail")
-                            )
-                        } else {
-                            Surface(
-                                shape = CircleShape,
-                                color = LightBlue,
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AddPhotoAlternate,
-                                        contentDescription = null,
-                                        tint = SoftBlue,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                        val logoAvatar: @Composable () -> Unit = {
+                            if (!logoUri.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(Uri.parse(logoUri))
+                                        .build(),
+                                    contentDescription = "Selected Circular Logo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .border(1.2.dp, SoftBlue, CircleShape)
+                                        .testTag("selected_logo_thumbnail")
+                                )
+                            } else {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = LightBlue,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AddPhotoAlternate,
+                                            contentDescription = null,
+                                            tint = SoftBlue,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        Button(
-                            onClick = onPickLogoClick,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = SoftBlue,
-                                contentColor = PureWhite
-                            ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("pick_logo_button")
-                        ) {
-                            Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = if (branding.logoUriString.isNullOrBlank()) "Logo ထည့်ရန်" else "Logo ပြောင်း",
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        }
-
-                        if (!branding.logoUriString.isNullOrBlank()) {
-                            OutlinedButton(
-                                onClick = onRemoveLogoClick,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, CardBorderBlue),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = PureWhite,
-                                    contentColor = DarkNavy
-                                ),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("remove_logo_button")
+                        if (isCompactLogo) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove Logo", modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text("ဖယ်ရှား", style = MaterialTheme.typography.labelLarge)
+                                logoAvatar()
+                                Text(
+                                    text = if (logoUri.isNullOrBlank()) "Circular Logo" else "Logo Ready",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = DarkNavy,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Button(
+                                onClick = onPickLogoClick,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = SoftBlue,
+                                    contentColor = PureWhite
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("pick_logo_button")
+                            ) {
+                                Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (logoUri.isNullOrBlank()) "Logo ထည့်ရန်" else "Logo ပြောင်း",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (!logoUri.isNullOrBlank()) {
+                                OutlinedButton(
+                                    onClick = onRemoveLogoClick,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, CardBorderBlue),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = PureWhite,
+                                        contentColor = DarkNavy
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("remove_logo_button")
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove Logo", modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("ဖယ်ရှား", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                logoAvatar()
+                                Button(
+                                    onClick = onPickLogoClick,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = SoftBlue,
+                                        contentColor = PureWhite
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("pick_logo_button")
+                                ) {
+                                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = if (logoUri.isNullOrBlank()) "Logo ထည့်ရန်" else "Logo ပြောင်း",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                if (!logoUri.isNullOrBlank()) {
+                                    OutlinedButton(
+                                        onClick = onRemoveLogoClick,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, CardBorderBlue),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = PureWhite,
+                                            contentColor = DarkNavy
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("remove_logo_button")
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove Logo", modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text("ဖယ်ရှား", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                                    }
+                                }
                             }
                         }
-                    }
 
                     if (!branding.logoUriString.isNullOrBlank()) {
                         CompactSlider(
@@ -579,6 +760,7 @@ fun WatermarkSettingsSection(
                             onValueChange = { v -> onUpdateBranding { it.copy(logoYFraction = v) } },
                             testTag = "logo_y_slider"
                         )
+                    }
                     }
                 }
             }
@@ -636,6 +818,7 @@ fun WatermarkSettingsSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ColorSwatchRow(
     label: String,
@@ -644,37 +827,84 @@ private fun ColorSwatchRow(
     onSelect: (Int) -> Unit,
     testTagPrefix: String
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = DarkNavy,
-            modifier = Modifier.width(60.dp)
-        )
-        colors.forEachIndexed { idx, argb ->
-            val isSelected = selectedArgb == argb
-            val isTransparent = android.graphics.Color.alpha(argb) == 0
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(if (isTransparent) MutedGray else Color(argb))
-                    .border(
-                        width = if (isSelected) 2.2.dp else 1.dp,
-                        color = if (isSelected) SoftBlue else LightBorderGray,
-                        shape = CircleShape
-                    )
-                    .clickable { onSelect(argb) }
-                    .testTag("${testTagPrefix}_$idx"),
-                contentAlignment = Alignment.Center
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val isCompact = maxWidth < 290.dp
+        if (isCompact) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                if (isTransparent) {
-                    Text("×", color = PureWhite, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = DarkNavy,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
+                ) {
+                    colors.forEachIndexed { idx, argb ->
+                        val isSelected = selectedArgb == argb
+                        val isTransparent = android.graphics.Color.alpha(argb) == 0
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(if (isTransparent) MutedGray else Color(argb))
+                                .border(
+                                    width = if (isSelected) 2.2.dp else 1.dp,
+                                    color = if (isSelected) SoftBlue else LightBorderGray,
+                                    shape = CircleShape
+                                )
+                                .clickable { onSelect(argb) }
+                                .testTag("${testTagPrefix}_$idx"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isTransparent) {
+                                Text("×", color = PureWhite, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = DarkNavy,
+                    modifier = Modifier.width(60.dp)
+                )
+                colors.forEachIndexed { idx, argb ->
+                    val isSelected = selectedArgb == argb
+                    val isTransparent = android.graphics.Color.alpha(argb) == 0
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(if (isTransparent) MutedGray else Color(argb))
+                            .border(
+                                width = if (isSelected) 2.2.dp else 1.dp,
+                                color = if (isSelected) SoftBlue else LightBorderGray,
+                                shape = CircleShape
+                            )
+                            .clickable { onSelect(argb) }
+                            .testTag("${testTagPrefix}_$idx"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isTransparent) {
+                            Text("×", color = PureWhite, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+                        }
+                    }
                 }
             }
         }
@@ -690,38 +920,79 @@ private fun CompactSlider(
     onValueChange: (Float) -> Unit,
     testTag: String
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = DarkNavy,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(86.dp)
-        )
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            valueRange = valueRange,
-            colors = SliderDefaults.colors(
-                thumbColor = SoftBlue,
-                activeTrackColor = SoftBlue,
-                inactiveTrackColor = LightBlue
-            ),
-            modifier = Modifier
-                .weight(1f)
-                .testTag(testTag)
-        )
-        Text(
-            text = displayValue,
-            style = MaterialTheme.typography.labelSmall,
-            color = SoftBlue,
-            maxLines = 1,
-            modifier = Modifier.width(38.dp)
-        )
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val isCompact = maxWidth < 250.dp
+        if (isCompact) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = DarkNavy,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = displayValue,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SoftBlue,
+                        maxLines = 1
+                    )
+                }
+                Slider(
+                    value = value,
+                    onValueChange = onValueChange,
+                    valueRange = valueRange,
+                    colors = SliderDefaults.colors(
+                        thumbColor = SoftBlue,
+                        activeTrackColor = SoftBlue,
+                        inactiveTrackColor = LightBlue
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(testTag)
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = DarkNavy,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.width(86.dp)
+                )
+                Slider(
+                    value = value,
+                    onValueChange = onValueChange,
+                    valueRange = valueRange,
+                    colors = SliderDefaults.colors(
+                        thumbColor = SoftBlue,
+                        activeTrackColor = SoftBlue,
+                        inactiveTrackColor = LightBlue
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(testTag)
+                )
+                Text(
+                    text = displayValue,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SoftBlue,
+                    maxLines = 1,
+                    modifier = Modifier.width(38.dp)
+                )
+            }
+        }
     }
 }

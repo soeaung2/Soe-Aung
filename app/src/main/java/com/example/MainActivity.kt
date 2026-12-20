@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
                             uiState = uiState,
                             onVideoPicked = viewModel::selectVideo,
                             onSelectBottomTab = viewModel::selectBottomTab,
+                            onCloseRightPanel = viewModel::closeRightPanel,
                             onUpdateSubtitle = viewModel::updateSubtitleStyle,
                             onUpdateBlur = viewModel::updateBlurMask,
                             onUpdateBranding = viewModel::updateBranding,

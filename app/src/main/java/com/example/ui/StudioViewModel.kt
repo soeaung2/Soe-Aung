@@ -56,6 +56,7 @@ data class StudioUiState(
     val branding: BrandingConfig = BrandingConfig(),
     val activeBottomTab: EditorBottomTab = EditorBottomTab.SUBTITLES,
     val activeToolTab: EditorToolTab = EditorToolTab.NONE,
+    val isRightPanelOpen: Boolean = false,
     val isSettingsOpen: Boolean = false,
     val settingsSavedToast: String? = null,
 
@@ -500,8 +501,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 EditorBottomTab.API_KEYS -> EditorToolTab.API_KEYS
                 EditorBottomTab.VOICE -> EditorToolTab.NONE
             }
-            state.copy(activeBottomTab = tab, activeToolTab = mappedTool)
+            val shouldClose = state.isRightPanelOpen && state.activeBottomTab == tab
+            state.copy(
+                activeBottomTab = tab,
+                activeToolTab = if (shouldClose) EditorToolTab.NONE else mappedTool,
+                isRightPanelOpen = !shouldClose
+            )
         }
+    }
+
+    fun closeRightPanel() {
+        _uiState.update { it.copy(isRightPanelOpen = false, activeToolTab = EditorToolTab.NONE) }
     }
 
     fun selectToolTab(tab: EditorToolTab) {
@@ -522,7 +532,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 EditorToolTab.LOGO_WATERMARK -> EditorBottomTab.WATERMARK
                 else -> current.activeBottomTab
             }
-            current.copy(activeToolTab = next, activeBottomTab = nextBottom)
+            current.copy(
+                activeToolTab = next,
+                activeBottomTab = nextBottom,
+                isRightPanelOpen = next != EditorToolTab.NONE
+            )
         }
     }
 
@@ -775,45 +789,84 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 updateStep(activeStep, StepStatus.COMPLETED, "စုစုပေါင်း ${formatSec(fullDurationMs)} အဆင်သင့်ဖြစ်ပါပြီ")
                 _uiState.update { it.copy(overallPercent = 12) }
 
-                // Step 2: EXTRACT_AUDIO (Extracted strictly for STT; removed from final MP4)
+                // Step 2: EXTRACT_AUDIO (with smooth creeping progress so bar never looks frozen)
                 activeStep = ProcessStepType.EXTRACT_AUDIO
                 updateStep(activeStep, StepStatus.IN_PROGRESS, "Transcribe အတွက် မူရင်းအသံဖိုင် ခွဲထုတ်နေသည်...")
                 val extractedWav = File(workDir, "extracted_16k.wav")
-                withContext(Dispatchers.IO) {
-                    AudioPipeline.extractAudioToWav(ctx, videoUri, extractedWav, fullDurationMs, 16000)
+                runWithSmoothProgress(startPercent = 12, maxPercent = 23, tickMs = 420L) {
+                    withContext(Dispatchers.IO) {
+                        AudioPipeline.extractAudioToWav(ctx, videoUri, extractedWav, fullDurationMs, 16000)
+                    }
                 }
                 updateStep(activeStep, StepStatus.COMPLETED, "အသံဖိုင် (${formatSec(fullDurationMs)}) ထုတ်ယူပြီးပါပြီ")
                 _uiState.update { it.copy(overallPercent = 24) }
 
-                // Step 3: TRANSCRIBE (runs speaker & timing analysis silently behind the scenes)
+                // Step 3: TRANSCRIBE (faster polling, live creeping %, + fast Groq Whisper fallback if queued > 18s or 429)
                 activeStep = ProcessStepType.TRANSCRIBE
-                updateStep(activeStep, StepStatus.IN_PROGRESS, "${keys.sttProvider.displayName} ဖြင့် စကားပြောစာသားနှင့် အချိန်မှတ်တမ်း ဖော်နေသည်...")
-                val rawSegments = when (keys.sttProvider) {
-                    SttProvider.ASSEMBLY_AI -> {
-                        try {
-                            aiClients.transcribeWithAssemblyAi(
-                                audioFile = extractedWav,
-                                apiKey = keys.assemblyAiApiKey,
-                                speakerDiarization = keys.assemblySpeakerDiarization
-                            ) { msg ->
-                                updateStep(ProcessStepType.TRANSCRIBE, StepStatus.IN_PROGRESS, msg)
-                            }
-                        } catch (t: Throwable) {
-                            val isRateLimit = t.message?.contains("429") == true ||
-                                t.message?.contains("Too many requests", ignoreCase = true) == true
-                            if (isRateLimit && keys.groqApiKey.isNotBlank()) {
-                                updateStep(
-                                    ProcessStepType.TRANSCRIBE,
-                                    StepStatus.IN_PROGRESS,
-                                    "စကားပြောသံများကို မြန်ဆန်စွာ စာသားပြောင်းနိုင်ရန် အရန် AI စနစ်ဖြင့် ဆက်လက်လုပ်ဆောင်နေပါသည်..."
-                                )
-                                aiClients.transcribeWithGroqWhisper(extractedWav, keys.groqApiKey)
-                            } else {
-                                throw t
+                updateStep(activeStep, StepStatus.IN_PROGRESS, "စကားပြောစာသားနှင့် အချိန်မှတ်တမ်း ဖော်နေသည်...")
+                val rawSegments = runWithSmoothProgress(startPercent = 24, maxPercent = 39, tickMs = 450L) {
+                    when (keys.sttProvider) {
+                        SttProvider.ASSEMBLY_AI -> {
+                            try {
+                                val fastResult = kotlinx.coroutines.withTimeoutOrNull(
+                                    if (keys.groqApiKey.isNotBlank()) 18_000L else 180_000L
+                                ) {
+                                    aiClients.transcribeWithAssemblyAi(
+                                        audioFile = extractedWav,
+                                        apiKey = keys.assemblyAiApiKey,
+                                        speakerDiarization = keys.assemblySpeakerDiarization,
+                                        onProgress = { frac ->
+                                            val pct = (24 + (frac * 15f).toInt()).coerceIn(24, 39)
+                                            _uiState.update { s ->
+                                                if (pct > s.overallPercent && s.overallPercent < 40) {
+                                                    s.copy(overallPercent = pct)
+                                                } else s
+                                            }
+                                        },
+                                        onStatus = { msg ->
+                                            updateStep(ProcessStepType.TRANSCRIBE, StepStatus.IN_PROGRESS, msg)
+                                        }
+                                    )
+                                }
+                                if (fastResult != null) {
+                                    fastResult
+                                } else {
+                                    updateStep(
+                                        ProcessStepType.TRANSCRIBE,
+                                        StepStatus.IN_PROGRESS,
+                                        "ပိုမိုမြန်ဆန်စေရန် Fast AI စနစ်ဖြင့် ပြောင်းလဲ စာသားဖော်နေပါသည်..."
+                                    )
+                                    aiClients.transcribeWithGroqWhisper(
+                                        audioFile = extractedWav,
+                                        apiKey = keys.groqApiKey,
+                                        preferFastModel = true
+                                    )
+                                }
+                            } catch (t: Throwable) {
+                                val isRateLimit = t.message?.contains("429") == true ||
+                                    t.message?.contains("Too many requests", ignoreCase = true) == true
+                                if (isRateLimit && keys.groqApiKey.isNotBlank()) {
+                                    updateStep(
+                                        ProcessStepType.TRANSCRIBE,
+                                        StepStatus.IN_PROGRESS,
+                                        "စကားပြောသံများကို မြန်ဆန်စွာ စာသားပြောင်းနိုင်ရန် အရန် AI စနစ်ဖြင့် ဆက်လက်လုပ်ဆောင်နေပါသည်..."
+                                    )
+                                    aiClients.transcribeWithGroqWhisper(
+                                        audioFile = extractedWav,
+                                        apiKey = keys.groqApiKey,
+                                        preferFastModel = true
+                                    )
+                                } else {
+                                    throw t
+                                }
                             }
                         }
+                        SttProvider.GROQ_WHISPER -> aiClients.transcribeWithGroqWhisper(
+                            audioFile = extractedWav,
+                            apiKey = keys.groqApiKey,
+                            preferFastModel = true
+                        )
                     }
-                    SttProvider.GROQ_WHISPER -> aiClients.transcribeWithGroqWhisper(extractedWav, keys.groqApiKey)
                 }
                 if (rawSegments.isEmpty()) {
                     throw IllegalStateException("ဗီဒီယိုထဲတွင် စကားပြောသံ မတွေ့ရှိပါ။")
@@ -824,10 +877,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 // Step 4: TRANSLATE (Natural everyday Burmese + single consistent narrator voice)
                 activeStep = ProcessStepType.TRANSLATE
                 updateStep(activeStep, StepStatus.IN_PROGRESS, "နေ့စဉ်သုံး မြန်မာစကားသို့ ဘာသာပြန်နေသည်...")
-                val translatedSegments = aiClients.translateToNaturalBurmese(rawSegments, keys.groqApiKey)
-
-                // Fetch live Gradio schema before synthesizing voices (never guess endpoint or voices!)
-                val schema = aiClients.fetchNaraGradioSchema(keys.naraGradioUrl, keys.naraHfToken)
+                val (translatedSegments, schema) = runWithSmoothProgress(startPercent = 40, maxPercent = 51, tickMs = 500L) {
+                    val translated = aiClients.translateToNaturalBurmese(rawSegments, keys.groqApiKey)
+                    val fetchedSchema = aiClients.fetchNaraGradioSchema(keys.naraGradioUrl, keys.naraHfToken)
+                    translated to fetchedSchema
+                }
                 val supportedVoices = schema.supportedVoices
                 val consistentVoice = resolveConsistentVoice(supportedVoices, keys.naraVoice.voiceId)
 
@@ -1259,6 +1313,38 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Runs a long-running pipeline block while smoothly advancing overallPercent between
+     * [startPercent] and [maxPercent] so the progress bar never appears frozen during network waits.
+     */
+    private suspend fun <T> runWithSmoothProgress(
+        startPercent: Int,
+        maxPercent: Int,
+        tickMs: Long = 450L,
+        block: suspend () -> T
+    ): T = kotlinx.coroutines.coroutineScope {
+        val ticker = launch {
+            var tick = 0
+            while (true) {
+                kotlinx.coroutines.delay(tickMs)
+                tick++
+                val nextPct = computeSmoothProgressPercent(startPercent, maxPercent, tick)
+                _uiState.update { state ->
+                    if (state.isProcessing && nextPct > state.overallPercent && state.overallPercent <= maxPercent) {
+                        state.copy(overallPercent = nextPct)
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+        try {
+            block()
+        } finally {
+            ticker.cancel()
+        }
+    }
+
     private fun updateSegmentState(index: Int, transform: (TimedSegment) -> TimedSegment) {
         _uiState.update { state ->
             state.copy(
@@ -1281,6 +1367,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     companion object {
+        /**
+         * Monotonically approaches [maxPercent] without stalling on early ticks or exceeding the cap.
+         */
+        fun computeSmoothProgressPercent(startPercent: Int, maxPercent: Int, tick: Int): Int {
+            if (maxPercent <= startPercent || tick <= 0) return startPercent
+            val span = maxPercent - startPercent
+            val step = (tick * 0.18).let { x -> 1.0 - (1.0 / (1.0 + x)) }
+            val computed = startPercent + kotlin.math.ceil(span * step).toInt()
+            return computed.coerceIn(startPercent, maxPercent)
+        }
+
         /**
          * Ensures the entire recap video uses ONE single consistent Nara voice selected by the user,
          * preventing jarring switches between female/male/high/low voices across lines.
