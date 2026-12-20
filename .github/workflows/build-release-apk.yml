@@ -57,10 +57,10 @@ jobs:
 
       - name: Prepare Release Keystore and .env
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          SECRET_STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
-          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
-          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEY_PASSWORD }}
+          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ANDROID_KEY_ALIAS || secrets.RELEASE_KEY_ALIAS }}
         run: |
           set -euo pipefail
           if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
@@ -68,7 +68,7 @@ jobs:
             exit 1
           fi
           if [ -z "$SECRET_STORE_PASS" ]; then
-            echo "::error::Missing KEYSTORE_PASSWORD (or STORE_PASSWORD) secret. Refusing to fall back to a temporary keystore."
+            echo "::error::Missing keystore password secret. Add one of: KEYSTORE_PASSWORD, STORE_PASSWORD, ANDROID_KEYSTORE_PASSWORD, or KEY_PASSWORD in GitHub Actions Secrets. (Check Repository Secrets vs Environment Secrets — workflows without 'environment:' only read Repository/Org Secrets.)"
             exit 1
           fi
 
@@ -77,7 +77,7 @@ jobs:
           EFFECTIVE_KEY_PASS="${SECRET_KEY_PASS:-$SECRET_STORE_PASS}"
 
           if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASS" > /dev/null 2>&1; then
-            echo "::error::Failed to open release keystore. Verify ANDROID_KEYSTORE_BASE64 is valid base64 and KEYSTORE_PASSWORD/STORE_PASSWORD matches it."
+            echo "::error::Failed to open release keystore. Verify ANDROID_KEYSTORE_BASE64 is valid base64 and the keystore password secret matches it."
             exit 1
           fi
 
